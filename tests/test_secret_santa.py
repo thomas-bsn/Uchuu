@@ -753,7 +753,7 @@ def test_disabled_state_survives_restart(shameless_db_path):
 def test_commands_registered_on_the_bot_prefix_group(bot):
     group = bot.get_command("secret-santa")
 
-    assert {c.name for c in group.commands} == {"test", "draw", "status", "retry", "info", "on", "off"}
+    assert {c.name for c in group.commands} == {"test", "draw", "status", "retry", "info", "remind", "on", "off"}
     assert not bot.tree.get_commands()  # plus aucune slash command
     assert list(bot.get_command("secret-santa draw").clean_params) == ["message_url", "emoji"]
     assert list(bot.get_command("secret-santa test").clean_params) == ["user"]
@@ -824,3 +824,37 @@ def test_organizers_file_lists_only_valid_discord_ids():
     ids = load_organizer_ids()
 
     assert ids and all(isinstance(i, int) and i > 10**16 for i in ids)
+
+
+# =========================
+# RAPPEL
+# =========================
+
+async def test_remind_previews_participants_then_sends_only_after_confirmation(cog, bot):
+    users = make_users(3)
+    await full_draw(cog, bot, users)
+    gifts = received(users)
+    ctx = FakeCtx(FakeGuild(users), users[0])
+
+    await cog.remind.callback(cog, ctx, 13)
+
+    (preview,) = ctx.texts_in("dm")
+    assert all(u.name in preview for u in users) and "dans **13 jours**" in preview
+    assert all(not any("Rappel" in dm for dm in u.dms) for u in users)  # rien avant confirmation
+
+    await ctx.views[0].confirm.callback(FakeInteraction(ctx.guild, users[0]))
+
+    assert all("Rappel" in u.dms[-1] and "dans **13 jours**" in u.dms[-1] for u in users)
+    assert received(users) == gifts  # aucune attribution touchée
+
+
+async def test_remind_without_draw_or_authorization_sends_nothing(cog, bot):
+    users = make_users(2)
+    no_draw = FakeCtx(FakeGuild(users), users[0])
+    await cog.remind.callback(cog, no_draw, 13)
+    denied = FakeCtx(FakeGuild(users), users[1], authorized=False)
+    await cog.remind.callback(cog, denied, 13)
+
+    assert "Aucun tirage" in no_draw.texts[-1]
+    assert "pas autorisé" in denied.texts[-1]
+    assert not users[0].dms and not users[1].dms

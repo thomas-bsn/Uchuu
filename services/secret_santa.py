@@ -291,6 +291,15 @@ class SecretSantaStore(SqliteStore):
                 (guild_id, year, giver_id, time.time()),
             )
 
+    def participants(self, guild_id: int, year: int) -> list[tuple[int, str]]:
+        """[(giver_id, giver_name)] de tous les participants du tirage. Aucune attribution."""
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT giver_id, giver_name FROM secret_santa_assignments"
+                " WHERE guild_id = ? AND year = ? ORDER BY giver_id",
+                (guild_id, year),
+            ).fetchall()
+
     def progress(self, guild_id: int, year: int) -> tuple[int, list[tuple[int, str]]]:
         """(nombre de MP envoyés, [(giver_id, giver_name)] des MP en attente). Aucune attribution."""
         with self._conn() as conn:

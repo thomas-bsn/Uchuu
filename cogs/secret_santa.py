@@ -16,6 +16,7 @@ from pathlib import Path
 import discord
 from discord.ext import commands
 
+import services.secret_santa as santa
 from services.secret_santa import (
     MIN_PARTICIPANTS,
     TEST_DM,
@@ -181,13 +182,13 @@ class SecretSanta(commands.Cog):
     @commands.group(
         name="secret-santa",
         invoke_without_command=True,
-        help="Secret Santa : test, draw, status, retry, info, on, off",
+        help="Secret Santa : test, draw, status, retry, info, remind, on, off",
     )
     @commands.guild_only()
     async def secret_santa(self, ctx):
         p = ctx.prefix
         await ctx.send(
-            f"Sous-commandes : `{p}secret-santa test|draw|status|retry|info|on|off`. Détails : `{p}helps secret-santa`."
+            f"Sous-commandes : `{p}secret-santa test|draw|status|retry|info|remind|on|off`. Détails : `{p}helps secret-santa`."
         )
 
     @secret_santa.command(
@@ -389,6 +390,60 @@ class SecretSanta(commands.Cog):
         view = ConfirmView(ctx.author.id, send_all, f"Envoyer à {len(pending)} participant(s)",
                            "❌ Erreur inattendue pendant l'envoi. Relance la commande : personne ne reçoit le message deux fois.")
         await self._private(ctx, f"Aperçu du message envoyé à **{len(pending)}** participant(s) :\n\n{info_text(year)}", view=view)
+
+    @secret_santa.command(
+        name="remind",
+        help="Envoie un MP de rappel « dans N jours » à tous les participants ; confirmation requise",
+        usage="<jours>",
+        extras={
+            "params": "jours (requis) : nombre de jours avant l'échange des cadeaux",
+            "examples": ["secret-santa remind 13"],
+            "permission": "Organisateur autorisé ; un tirage doit avoir eu lieu",
+        },
+    )
+    async def remind(self, ctx, days: int):
+        if not await self._allowed(ctx):
+            return
+        if days < 0:
+            await ctx.send("❌ Le nombre de jours doit être positif.")
+            return
+        latest = await asyncio.to_thread(self.store.latest_draw, ctx.guild.id)
+        if latest is None:
+            await ctx.send("Aucun tirage sur ce serveur : personne à qui envoyer un rappel.")
+            return
+        year = latest[0]
+        participants = await asyncio.to_thread(self.store.participants, ctx.guild.id, year)
+        if not participants:
+            await ctx.send(f"Aucun participant enregistré pour le tirage {year} : aucun rappel à envoyer.")
+            return
+        when = {0: "aujourd'hui", 1: "demain"}.get(days, f"dans **{days} jours**")
+        content = f"🎅 Rappel Secret Santa {year} : l'échange des cadeaux, c'est {when} ! N'oublie pas ton cadeau 🎁"
+
+        async def send_all() -> str:
+            failed = []
+            for index, (user_id, name) in enumerate(participants):
+                if index:
+                    await asyncio.sleep(santa.SEND_DELAY_SECONDS)
+                try:
+                    user = await self.bot.fetch_user(user_id)
+                except discord.HTTPException:
+                    failed.append(f"• <@{user_id}> ({name}) : compte introuvable")
+                    continue
+                reason = await send_dm(user, content)
+                if reason is not None:
+                    failed.append(f"• <@{user_id}> ({name}) : {reason.value}")
+            text = f"✅ Rappel envoyé à **{len(participants) - len(failed)}/{len(participants)}** participants."
+            return text + ("\n⚠️ Échecs :\n" + "\n".join(failed) if failed else "")
+
+        # shortcut: pas de suivi des envois, relancer la commande recontacte tout le monde ; à suivre en base si on relance souvent
+        view = ConfirmView(ctx.author.id, send_all, f"Envoyer à {len(participants)} participant(s)",
+                           "❌ Erreur inattendue pendant l'envoi : une partie des rappels a pu partir.")
+        await self._private(
+            ctx,
+            f"🔔 Rappel à envoyer à **{len(participants)}** participant(s) du tirage {year} :\n"
+            f"{format_names([name for _, name in participants])}\n\nMessage :\n> {content}",
+            view=view,
+        )
 
     @secret_santa.command(
         name="off",
