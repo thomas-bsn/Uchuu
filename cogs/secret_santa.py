@@ -46,6 +46,12 @@ def load_organizer_ids(path: Path = ORGANIZERS_FILE) -> frozenset[int]:
 
 ORGANIZER_IDS = load_organizer_ids()
 
+THANKS_MESSAGE = (
+    "@everyone 🎅🎁 **Merci à tous pour ce Secret Santa !**\n"
+    "Tout le monde a joué le jeu, c'était génial ❤️\n"
+    "On se revoit l'année prochaine, et on fera encore mieux avec encore plus de monde ! 🎄"
+)
+
 CONFIRM_TIMEOUT_SECONDS = 300
 MAX_LISTED = 40  # noms affichés avant « … et N autres » (limite de 2000 caractères par message)
 
@@ -182,13 +188,13 @@ class SecretSanta(commands.Cog):
     @commands.group(
         name="secret-santa",
         invoke_without_command=True,
-        help="Secret Santa : test, draw, status, retry, info, remind, on, off",
+        help="Secret Santa : test, draw, status, retry, info, remind, thanks, on, off",
     )
     @commands.guild_only()
     async def secret_santa(self, ctx):
         p = ctx.prefix
         await ctx.send(
-            f"Sous-commandes : `{p}secret-santa test|draw|status|retry|info|remind|on|off`. Détails : `{p}helps secret-santa`."
+            f"Sous-commandes : `{p}secret-santa test|draw|status|retry|info|remind|thanks|on|off`. Détails : `{p}helps secret-santa`."
         )
 
     @secret_santa.command(
@@ -444,6 +450,19 @@ class SecretSanta(commands.Cog):
             f"{format_names([name for _, name in participants])}\n\nMessage :\n> {content}",
             view=view,
         )
+
+    @secret_santa.command(
+        name="thanks",
+        help="Poste un message de remerciement avec @everyone dans le salon courant",
+        extras={
+            "examples": ["secret-santa thanks"],
+            "permission": "Organisateur autorisé ; le bot doit pouvoir mentionner @everyone dans le salon",
+        },
+    )
+    async def thanks(self, ctx):
+        if not await self._allowed(ctx):
+            return
+        await ctx.send(THANKS_MESSAGE, allowed_mentions=discord.AllowedMentions(everyone=True))
 
     @secret_santa.command(
         name="off",

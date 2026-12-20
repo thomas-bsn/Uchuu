@@ -753,7 +753,7 @@ def test_disabled_state_survives_restart(shameless_db_path):
 def test_commands_registered_on_the_bot_prefix_group(bot):
     group = bot.get_command("secret-santa")
 
-    assert {c.name for c in group.commands} == {"test", "draw", "status", "retry", "info", "remind", "on", "off"}
+    assert {c.name for c in group.commands} == {"test", "draw", "status", "retry", "info", "remind", "thanks", "on", "off"}
     assert not bot.tree.get_commands()  # plus aucune slash command
     assert list(bot.get_command("secret-santa draw").clean_params) == ["message_url", "emoji"]
     assert list(bot.get_command("secret-santa test").clean_params) == ["user"]
@@ -858,3 +858,15 @@ async def test_remind_without_draw_or_authorization_sends_nothing(cog, bot):
     assert "Aucun tirage" in no_draw.texts[-1]
     assert "pas autorisé" in denied.texts[-1]
     assert not users[0].dms and not users[1].dms
+
+
+async def test_thanks_posts_everyone_in_the_channel_for_organizers_only(cog, bot):
+    users = make_users(2)
+    ctx = FakeCtx(FakeGuild(users), users[0])
+    await cog.thanks.callback(cog, ctx)
+    denied = FakeCtx(FakeGuild(users), users[1], authorized=False)
+    await cog.thanks.callback(cog, denied)
+
+    (text,) = ctx.texts_in("channel")
+    assert text.startswith("@everyone") and "Merci à tous" in text
+    assert "pas autorisé" in denied.texts[-1] and "@everyone" not in denied.texts[-1]
