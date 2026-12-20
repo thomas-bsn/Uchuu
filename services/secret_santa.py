@@ -175,6 +175,16 @@ class SecretSantaStore(SqliteStore):
         )
         """,
         """
+        CREATE TABLE IF NOT EXISTS secret_santa_reveals (  -- après l'échange : « j'avais X », déclaré par le donneur
+            guild_id       INTEGER NOT NULL,
+            year           INTEGER NOT NULL,
+            giver_id       INTEGER NOT NULL,
+            recipient_id   INTEGER NOT NULL,
+            answered_at    REAL NOT NULL,
+            PRIMARY KEY (guild_id, year, giver_id)
+        )
+        """,
+        """
         CREATE TABLE IF NOT EXISTS secret_santa_settings (  -- ex. enabled = 0|1
             key   TEXT PRIMARY KEY,
             value TEXT NOT NULL
@@ -299,6 +309,38 @@ class SecretSantaStore(SqliteStore):
                 " WHERE guild_id = ? AND year = ? ORDER BY giver_id",
                 (guild_id, year),
             ).fetchall()
+
+    def latest_participation(self, user_id: int) -> tuple[int, int] | None:
+        """(guild_id, year) du tirage le plus récent auquel `user_id` a participé."""
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT guild_id, year FROM secret_santa_assignments WHERE giver_id = ? ORDER BY year DESC LIMIT 1",
+                (user_id,),
+            ).fetchone()
+
+    def latest_draw_any_guild(self) -> tuple[int, int] | None:
+        """(guild_id, year) du tirage le plus récent, tous serveurs confondus."""
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT guild_id, year FROM secret_santa_draws ORDER BY year DESC, created_at DESC LIMIT 1"
+            ).fetchone()
+
+    def save_reveal(self, guild_id: int, year: int, giver_id: int, recipient_id: int) -> None:
+        """Une réponse par donneur ; une nouvelle réponse remplace l'ancienne (correction)."""
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO secret_santa_reveals (guild_id, year, giver_id, recipient_id, answered_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (guild_id, year, giver_id, recipient_id, time.time()),
+            )
+
+    def reveals(self, guild_id: int, year: int) -> dict[int, int]:
+        """{giver_id: recipient_id} déclarés pour ce tirage."""
+        with self._conn() as conn:
+            return dict(conn.execute(
+                "SELECT giver_id, recipient_id FROM secret_santa_reveals WHERE guild_id = ? AND year = ?",
+                (guild_id, year),
+            ).fetchall())
 
     def progress(self, guild_id: int, year: int) -> tuple[int, list[tuple[int, str]]]:
         """(nombre de MP envoyés, [(giver_id, giver_name)] des MP en attente). Aucune attribution."""

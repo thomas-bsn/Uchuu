@@ -171,6 +171,23 @@ class SecretSanta(commands.Cog):
             return False
         return True
 
+    async def _dm_participants(self, participants: list[tuple[int, str]], content: str, label: str) -> str:
+        """Envoie `content` en MP à chaque participant ; renvoie le bilan (envoyés / échecs)."""
+        failed = []
+        for index, (user_id, name) in enumerate(participants):
+            if index:
+                await asyncio.sleep(santa.SEND_DELAY_SECONDS)
+            try:
+                user = await self.bot.fetch_user(user_id)
+            except discord.HTTPException:
+                failed.append(f"• <@{user_id}> ({name}) : compte introuvable")
+                continue
+            reason = await send_dm(user, content)
+            if reason is not None:
+                failed.append(f"• <@{user_id}> ({name}) : {reason.value}")
+        text = f"✅ {label} envoyé à **{len(participants) - len(failed)}/{len(participants)}** participants."
+        return text + ("\n⚠️ Échecs :\n" + "\n".join(failed) if failed else "")
+
     async def _private(self, ctx, content: str, **kwargs) -> bool:
         """Envoie en MP à l'auteur de la commande ; accusé de réception dans le salon."""
         try:
@@ -188,13 +205,13 @@ class SecretSanta(commands.Cog):
     @commands.group(
         name="secret-santa",
         invoke_without_command=True,
-        help="Secret Santa : test, draw, status, retry, info, remind, thanks, on, off",
+        help="Secret Santa : test, draw, status, retry, info, remind, thanks, ask, on, off",
     )
     @commands.guild_only()
     async def secret_santa(self, ctx):
         p = ctx.prefix
         await ctx.send(
-            f"Sous-commandes : `{p}secret-santa test|draw|status|retry|info|remind|thanks|on|off`. Détails : `{p}helps secret-santa`."
+            f"Sous-commandes : `{p}secret-santa test|draw|status|retry|info|remind|thanks|ask|on|off`. Détails : `{p}helps secret-santa`."
         )
 
     @secret_santa.command(
@@ -426,20 +443,7 @@ class SecretSanta(commands.Cog):
         content = f"🎅 Rappel Secret Santa {year} : l'échange des cadeaux, c'est {when} ! N'oublie pas ton cadeau 🎁"
 
         async def send_all() -> str:
-            failed = []
-            for index, (user_id, name) in enumerate(participants):
-                if index:
-                    await asyncio.sleep(santa.SEND_DELAY_SECONDS)
-                try:
-                    user = await self.bot.fetch_user(user_id)
-                except discord.HTTPException:
-                    failed.append(f"• <@{user_id}> ({name}) : compte introuvable")
-                    continue
-                reason = await send_dm(user, content)
-                if reason is not None:
-                    failed.append(f"• <@{user_id}> ({name}) : {reason.value}")
-            text = f"✅ Rappel envoyé à **{len(participants) - len(failed)}/{len(participants)}** participants."
-            return text + ("\n⚠️ Échecs :\n" + "\n".join(failed) if failed else "")
+            return await self._dm_participants(participants, content, "Rappel")
 
         # shortcut: pas de suivi des envois, relancer la commande recontacte tout le monde ; à suivre en base si on relance souvent
         view = ConfirmView(ctx.author.id, send_all, f"Envoyer à {len(participants)} participant(s)",
@@ -463,6 +467,78 @@ class SecretSanta(commands.Cog):
         if not await self._allowed(ctx):
             return
         await ctx.send(THANKS_MESSAGE, allowed_mentions=discord.AllowedMentions(everyone=True))
+
+    @secret_santa.command(
+        name="ask",
+        help="Après l'échange : demande en MP à chaque participant qui il avait (réponse `santa <numéro>` en MP)",
+        extras={
+            "examples": ["secret-santa ask"],
+            "permission": "Organisateur autorisé ; un tirage doit avoir eu lieu",
+        },
+    )
+    async def ask(self, ctx):
+        if not await self._allowed(ctx):
+            return
+        latest = await asyncio.to_thread(self.store.latest_draw, ctx.guild.id)
+        if latest is None:
+            await ctx.send("Aucun tirage sur ce serveur.")
+            return
+        year = latest[0]
+        participants = await asyncio.to_thread(self.store.participants, ctx.guild.id, year)
+        p = ctx.prefix
+        content = (
+            f"🎅 Le Secret Santa {year} est terminé, merci d'avoir joué le jeu !\n"
+            "Pour éviter les mêmes binômes l'an prochain : **à qui as-tu offert ton cadeau ?**\n"
+            f"Réponds ici avec `{p}santa <numéro>` (tu peux corriger en répondant à nouveau) :\n"
+            + "\n".join(f"`{i}` {name}" for i, (_, name) in enumerate(participants, 1))
+        )
+
+        async def send_all() -> str:
+            return await self._dm_participants(participants, content, "Question")
+
+        view = ConfirmView(ctx.author.id, send_all, f"Envoyer à {len(participants)} participant(s)",
+                           "❌ Erreur inattendue pendant l'envoi : une partie des questions a pu partir.")
+        await self._private(ctx, f"Aperçu du message envoyé à **{len(participants)}** participant(s) :\n\n{content}", view=view)
+
+    @commands.command(name="santa", help="En MP : indique au bot à qui tu as offert ton cadeau du Secret Santa", usage="<numéro>")
+    @commands.dm_only()
+    async def santa_answer(self, ctx, number: int):
+        found = await asyncio.to_thread(self.store.latest_participation, ctx.author.id)
+        if found is None:
+            await ctx.send("Tu ne fais partie d'aucun Secret Santa.")
+            return
+        guild_id, year = found
+        participants = await asyncio.to_thread(self.store.participants, guild_id, year)
+        if not 1 <= number <= len(participants):
+            await ctx.send(f"❌ Numéro invalide : choisis entre 1 et {len(participants)}.")
+            return
+        recipient_id, recipient_name = participants[number - 1]
+        if recipient_id == ctx.author.id:
+            await ctx.send("❌ Ça c'est toi 😄 Choisis la personne à qui tu as offert.")
+            return
+        await asyncio.to_thread(self.store.save_reveal, guild_id, year, ctx.author.id, recipient_id)
+        await ctx.send(f"✅ Noté : tu avais **{recipient_name}**. Merci ! 🎁")
+
+    @commands.command(name="santa-pairs", help="En MP, organisateurs uniquement : qui avait qui au dernier Secret Santa")
+    @commands.dm_only()
+    async def santa_pairs(self, ctx):
+        if ctx.author.id not in ORGANIZER_IDS:
+            await ctx.send(NOT_ORGANIZER)
+            return
+        latest = await asyncio.to_thread(self.store.latest_draw_any_guild)
+        if latest is None:
+            await ctx.send("Aucun tirage enregistré.")
+            return
+        guild_id, year = latest
+        participants = await asyncio.to_thread(self.store.participants, guild_id, year)
+        reveals = await asyncio.to_thread(self.store.reveals, guild_id, year)
+        names = dict(participants)
+        lines = [f"🎁 **Secret Santa {year}** : {len(reveals)}/{len(participants)} réponses"]
+        lines += [f"• {names[g]} → {names.get(r, f'<@{r}>')}" for g, _ in participants if (r := reveals.get(g))]
+        missing = [name for g, name in participants if g not in reveals]
+        if missing:
+            lines.append(f"Pas encore répondu : {format_names(missing)}")
+        await ctx.send("\n".join(lines))
 
     @secret_santa.command(
         name="off",
@@ -493,6 +569,8 @@ class SecretSanta(commands.Cog):
             await ctx.send(f"❌ Argument manquant : `{error.param.name}`. Voir `{ctx.prefix}helps secret-santa`.")
         elif isinstance(error, (commands.BadArgument, commands.UserInputError)):
             await ctx.send(f"❌ Argument invalide. Voir `{ctx.prefix}helps secret-santa`.")
+        elif isinstance(error, commands.PrivateMessageOnly):
+            await ctx.send("❌ Commande à utiliser en MP avec le bot.")
         elif isinstance(error, commands.NoPrivateMessage):
             await ctx.send("❌ Commande utilisable uniquement sur un serveur.")
         else:

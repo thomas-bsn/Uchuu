@@ -753,7 +753,7 @@ def test_disabled_state_survives_restart(shameless_db_path):
 def test_commands_registered_on_the_bot_prefix_group(bot):
     group = bot.get_command("secret-santa")
 
-    assert {c.name for c in group.commands} == {"test", "draw", "status", "retry", "info", "remind", "thanks", "on", "off"}
+    assert {c.name for c in group.commands} == {"test", "draw", "status", "retry", "info", "remind", "thanks", "ask", "on", "off"}
     assert not bot.tree.get_commands()  # plus aucune slash command
     assert list(bot.get_command("secret-santa draw").clean_params) == ["message_url", "emoji"]
     assert list(bot.get_command("secret-santa test").clean_params) == ["user"]
@@ -870,3 +870,47 @@ async def test_thanks_posts_everyone_in_the_channel_for_organizers_only(cog, bot
     (text,) = ctx.texts_in("channel")
     assert text.startswith("@everyone") and "Merci à tous" in text
     assert "pas autorisé" in denied.texts[-1] and "@everyone" not in denied.texts[-1]
+
+
+
+# =========================
+# APRÈS L'ÉCHANGE : QUI AVAIT QUI
+# =========================
+
+async def test_ask_then_answers_then_pairs_for_organizer_only(cog, bot):
+    users = make_users(3)
+    await full_draw(cog, bot, users)
+    ctx = FakeCtx(FakeGuild(users), users[0])
+    await cog.ask.callback(cog, ctx)
+    await ctx.views[0].confirm.callback(FakeInteraction(ctx.guild, users[0]))
+
+    question = users[1].dms[-1]
+    assert "`1` Pseudo0" in question and "`3` Pseudo2" in question and "$$santa <numéro>" in question
+
+    answers = {}
+    for giver, number in ((users[0], 2), (users[1], 3), (users[1], 1)):  # users[1] se corrige
+        answer = FakeCtx(None, giver)
+        await cog.santa_answer.callback(cog, answer, number)
+        answers[giver.id] = answer.texts[-1]
+    me = FakeCtx(None, users[2])
+    await cog.santa_answer.callback(cog, me, 3)  # soi-même
+    out_of_range = FakeCtx(None, users[2])
+    await cog.santa_answer.callback(cog, out_of_range, 9)
+
+    assert "Pseudo0" in answers[users[1].id] and "toi" in me.texts[-1] and "invalide" in out_of_range.texts[-1]
+
+    pairs = FakeCtx(None, users[0])
+    await cog.santa_pairs.callback(cog, pairs)
+    text = pairs.texts[-1]
+    assert "2/3" in text and "Pseudo0 → Pseudo1" in text and "Pseudo1 → Pseudo0" in text
+    assert "Pas encore répondu : Pseudo2" in text
+
+    denied = FakeCtx(None, users[1], authorized=False)
+    await cog.santa_pairs.callback(cog, denied)
+    assert "pas autorisé" in denied.texts[-1]
+
+
+async def test_santa_answer_from_non_participant(cog, bot):
+    stranger = FakeCtx(None, FakeUser(77))
+    await cog.santa_answer.callback(cog, stranger, 1)
+    assert "aucun Secret Santa" in stranger.texts[-1]
