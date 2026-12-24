@@ -10,7 +10,7 @@ Si une variable requise manque ou si une valeur n'a pas le bon type, le bot refu
 | --- | --- | --- | --- |
 | `DISCORD_TOKEN` | oui | | Token du bot. |
 | `BOT_PREFIX` | | `$$` | Préfixe des commandes, tant qu'aucun autre n'a été choisi sur `/admin`. |
-| `BOT_STATUS` | | `Online` | Statut affiché. |
+| `BOT_STATUS` | | `Online` | Statut affiché, tant qu'aucun autre n'a été choisi sur `/admin`. |
 
 ## Salons
 
@@ -32,7 +32,7 @@ IDs Discord (clic droit > *Copier l'identifiant*, mode développeur activé).
 
 ## Page d'administration
 
-`https://<hôte public du bot>/admin` : serveurs (et bouton pour les quitter), modules, préfixe, targets, dernières lignes de log. Connexion avec `WEB_PASSWORD`, valable 30 jours ; changer le mot de passe déconnecte partout. À n'ouvrir qu'en HTTPS. Le journal est en mémoire et repart de zéro à chaque redémarrage.
+`https://<hôte public du bot>/admin` : serveurs (vocaux, envoi de message, Secret Santa, départ), modules, targets, commandes, journal, préfixe et statut Discord. Connexion avec `WEB_PASSWORD`, valable 30 jours ; changer le mot de passe déconnecte partout. À n'ouvrir qu'en HTTPS. Le journal (500 dernières lignes) et le compte des commandes (14 jours, sans auteur ni argument) sont dans `SHAMELESS_DB_PATH`.
 
 ## Shameless
 

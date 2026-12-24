@@ -1,6 +1,8 @@
 """Page d'administration `/admin`, pour le propriétaire du bot. Désactivée sans WEB_PASSWORD."""
 import asyncio
 import hmac
+import logging
+import math
 import time
 from pathlib import Path
 
@@ -10,7 +12,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from controllers.shameless_controller import require_bot_ready, run_on_bot_loop
-from services.journal import journal
+
+logger = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 SECURITY_HEADERS = {
@@ -18,6 +21,10 @@ SECURITY_HEADERS = {
     "Cache-Control": "no-store",
 }
 TIMEOUT_SECONDS = 15
+INVITE_PERMISSIONS = discord.Permissions(
+    view_channel=True, send_messages=True, embed_links=True, attach_files=True, add_reactions=True,
+    read_message_history=True, manage_messages=True, mention_everyone=True, connect=True, move_members=True,
+)
 
 COOKIE = "uchuu_session"
 SESSION_SECONDS = 30 * 24 * 3600
@@ -109,6 +116,15 @@ class Prefix(BaseModel):
     prefix: str = Field(pattern=r"^[^\s`]{1,5}$")
 
 
+class Status(BaseModel):
+    status: str = Field(min_length=1, max_length=128)
+
+
+class Message(BaseModel):
+    channel_id: int
+    content: str = Field(min_length=1, max_length=2000)
+
+
 class Target(BaseModel):
     user_id: int = Field(gt=0, lt=2**63)
     name: str = Field(default="", max_length=40)
@@ -154,7 +170,13 @@ async def read_state(bot, settings) -> dict:
             "santa": progress,
         })
     return {
-        "bot": {"name": str(bot.user) if bot.user else None, "online": bot.is_ready()},
+        "bot": {
+            "online": bot.is_ready(),
+            "started_at": bot.started_at,
+            "latency_ms": round(bot.latency * 1000) if math.isfinite(bot.latency) else None,
+            "status": bot.store.status() or settings.discord.status,
+            "invite": discord.utils.oauth_url(bot.user.id, permissions=INVITE_PERMISSIONS) if bot.user else None,
+        },
         "prefix": bot.command_prefix,
         "commands": list_commands(bot),
         "guilds": guilds,
@@ -171,7 +193,8 @@ async def read_state(bot, settings) -> dict:
             {"name": "Pronostics", "setting": "SHAMELESS_PRONOSTICS_CHANNEL_ID", "active": bool(shameless.pronostics_channel_id)},
             {"name": "Clips", "setting": "SHAMELESS_CLIPS_CHANNEL_ID", "active": bool(shameless.clips_channel_id)},
         ],
-        "journal": list(journal.entries)[::-1],
+        "journal": await asyncio.to_thread(bot.store.journal),
+        "command_uses": await asyncio.to_thread(bot.store.command_uses),
     }
 
 
@@ -183,6 +206,11 @@ async def get_state(request: Request):
 @api.put("/prefix", status_code=204)
 async def set_prefix(request: Request, body: Prefix):
     await on_bot(request, request.app.state.bot.set_prefix(body.prefix))
+
+
+@api.put("/status", status_code=204)
+async def set_status(request: Request, body: Status):
+    await on_bot(request, request.app.state.bot.set_status(body.status))
 
 
 @api.put("/troll", status_code=204)
@@ -216,12 +244,87 @@ async def remove_target(request: Request, user_id: int):
     await on_bot(request, request.app.state.bot.get_cog("Troll").remove_target(user_id))
 
 
-@api.delete("/guilds/{guild_id}", status_code=204)
-async def leave_guild(request: Request, guild_id: int):
+def find_guild(request: Request, guild_id: int) -> discord.Guild:
     guild = request.app.state.bot.get_guild(guild_id)
     if guild is None:
         raise HTTPException(status_code=404, detail="Le bot n'est pas sur ce serveur.")
-    await on_bot(request, guild.leave())
+    return guild
+
+
+def can_write(guild: discord.Guild, channel) -> bool:
+    permissions = channel.permissions_for(guild.me)
+    return permissions.view_channel and permissions.send_messages
+
+
+@api.get("/guilds/{guild_id}")
+async def get_guild(request: Request, guild_id: int):
+    guild = find_guild(request, guild_id)
+    santa = request.app.state.bot.get_cog("SecretSanta")
+
+    async def read():
+        participants, waiting = [], set()
+        if draw := await asyncio.to_thread(santa.store.latest_draw, guild.id):
+            participants = await asyncio.to_thread(santa.store.participants, guild.id, draw[0])
+            waiting = {giver for giver, _ in (await asyncio.to_thread(santa.store.progress, guild.id, draw[0]))[1]}
+        return {
+            "channels": [{"id": str(c.id), "name": c.name} for c in guild.text_channels if can_write(guild, c)],
+            "voice": [
+                {"name": c.name, "members": [{"name": m.display_name, "avatar": m.display_avatar.with_size(64).url} for m in c.members]}
+                for c in guild.voice_channels if c.members
+            ],
+            # Seulement qui a reçu son MP : jamais qui offre à qui
+            "santa": {
+                "sending": santa.is_sending(guild.id),
+                "participants": [{"name": name, "sent": giver not in waiting} for giver, name in participants],
+            },
+        }
+
+    return await on_bot(request, read())
+
+
+@api.post("/guilds/{guild_id}/messages", status_code=204)
+async def send_message(request: Request, guild_id: int, body: Message):
+    guild = find_guild(request, guild_id)
+    channel = next((c for c in guild.text_channels if c.id == body.channel_id), None)
+    if channel is None or not can_write(guild, channel):
+        raise HTTPException(status_code=400, detail="Le bot ne peut pas écrire dans ce salon.")
+    if not body.content.strip():
+        raise HTTPException(status_code=400, detail="Le message est vide.")
+    # Les personnes sont notifiées, jamais @everyone ni un rôle : trop facile à déclencher par erreur
+    mentions = discord.AllowedMentions(everyone=False, roles=False, users=True)
+    try:
+        await on_bot(request, channel.send(body.content, allowed_mentions=mentions))
+    except discord.HTTPException as error:
+        raise HTTPException(status_code=502, detail=f"Discord a refusé le message : {error.text or error.status}")
+    logger.info("message envoyé depuis le site dans #%s (%s)", channel.name, guild.name)
+
+
+@api.post("/guilds/{guild_id}/santa/retry", status_code=202)
+async def retry_santa(request: Request, guild_id: int):
+    guild = find_guild(request, guild_id)
+    bot = request.app.state.bot
+    santa = bot.get_cog("SecretSanta")
+    if not await asyncio.to_thread(santa.store.is_enabled):
+        raise HTTPException(status_code=409, detail="Le Secret Santa est coupé. Réactive-le dans Modules.")
+    draw = await asyncio.to_thread(santa.store.latest_draw, guild.id)
+    if draw is None:
+        raise HTTPException(status_code=404, detail="Aucun tirage sur ce serveur.")
+    if santa.is_sending(guild.id):
+        raise HTTPException(status_code=409, detail="Un envoi est déjà en cours.")
+
+    async def resend():
+        try:
+            await santa.resend_failed(guild.id, draw[0])
+        except Exception:
+            logger.exception("secret santa : relance depuis le site interrompue")
+
+    # Sans attendre : l'envoi peut durer, et l'annuler en route enverrait un MP deux fois
+    asyncio.run_coroutine_threadsafe(resend(), bot.runtime_loop)
+
+
+@api.delete("/guilds/{guild_id}", status_code=204)
+async def leave_guild(request: Request, guild_id: int):
+    await on_bot(request, find_guild(request, guild_id).leave())
 
 
 router.include_router(api)

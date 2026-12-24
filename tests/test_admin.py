@@ -8,12 +8,15 @@ from types import SimpleNamespace
 import discord
 import httpx
 import pytest
+import uvicorn
 
 from bot_settings import BotSettings, SettingsError
 from controllers.admin_controller import sign
 from internal_api import create_internal_api
 from main import MyBot
+from services.bot_store import BotStore
 from services.journal import JournalHandler
+from services.secret_santa import Participant
 from tests.conftest import TEST_ENV
 
 PASSWORD = "un-long-mot-de-passe"
@@ -155,15 +158,99 @@ def test_short_password_is_refused():
         BotSettings.from_env({**TEST_ENV, "WEB_PASSWORD": "court"})
 
 
-def test_journal_keeps_the_latest_lines_with_the_error():
-    handler = JournalHandler(size=2)
+def test_journal_survives_restarts_and_stays_bounded(shameless_db_path, monkeypatch):
+    monkeypatch.setattr("services.bot_store.JOURNAL_SIZE", 2)
+    handler = JournalHandler(BotStore(str(shameless_db_path)))
     logger = logging.Logger("test")
     logger.addHandler(handler)
+    uvicorn.Config(None)  # configure les logs et ferme les handlers existants, comme au démarrage du bot
     logger.info("un")
     logger.info("deux %s", 2)
     try:
         raise ValueError("cassé")
     except ValueError:
         logger.exception("trois")
+    handler._writer.shutdown()  # attend la fin des écritures
 
-    assert [e["text"] for e in handler.entries] == ["deux 2", "trois (ValueError: cassé)"]
+    texts = [e["text"] for e in BotStore(str(shameless_db_path)).journal()]
+    assert texts == ["trois (ValueError: cassé)", "deux 2"]
+
+
+async def test_command_uses_are_counted_without_their_arguments(admin, bot):
+    ctx = SimpleNamespace(author="alice", command=bot.get_command("santa"), guild=None, args=[7])
+    await bot.on_command_completion(ctx)
+    await bot.on_command_completion(ctx)
+
+    (use,) = (await admin.get("/admin/api/state")).json()["command_uses"]
+    assert use["command"] == "santa" and use["count"] == 2 and set(use) == {"at", "command", "count"}
+
+
+async def test_status_is_saved_before_the_bot_is_ready(admin, bot):
+    assert (await admin.put("/admin/api/status", json={"status": "à LoL"})).status_code == 204
+    assert (await admin.get("/admin/api/state")).json()["bot"]["status"] == "à LoL"
+    assert (await admin.put("/admin/api/status", json={"status": ""})).status_code == 422
+
+
+class Channel:
+    def __init__(self, channel_id, name, writable=True, members=()):
+        self.id, self.name, self.members, self.sent = channel_id, name, list(members), []
+        self.permissions = SimpleNamespace(view_channel=True, send_messages=writable)
+
+    def permissions_for(self, _me):
+        return self.permissions
+
+    async def send(self, content, allowed_mentions):
+        self.sent.append((content, allowed_mentions))
+
+
+async def test_guild_page_and_message(admin, bot):
+    guild = bot.guilds[0]
+    member = SimpleNamespace(display_name="Alice", display_avatar=SimpleNamespace(with_size=lambda _: SimpleNamespace(url="u")))
+    general, locked = Channel(1, "général"), Channel(2, "annonces", writable=False)
+    guild.text_channels = [general, locked]
+    guild.voice_channels = [Channel(3, "vide"), Channel(4, "vocal", members=[member])]
+    url = f"/admin/api/guilds/{guild.id}"
+
+    page = (await admin.get(url)).json()
+    assert [c["name"] for c in page["channels"]] == ["général"]
+    assert page["voice"] == [{"name": "vocal", "members": [{"name": "Alice", "avatar": "u"}]}]
+
+    assert (await admin.post(f"{url}/messages", json={"channel_id": "1", "content": "salut @everyone"})).status_code == 204
+    ((content, mentions),) = general.sent
+    assert content == "salut @everyone" and mentions.everyone is False and mentions.roles is False
+    for channel_id, text in (("2", "non"), ("9", "non"), ("1", "  ")):
+        assert (await admin.post(f"{url}/messages", json={"channel_id": channel_id, "content": text})).status_code == 400
+    assert not locked.sent
+
+
+async def test_santa_page_hides_pairs_and_resends_only_failures(admin, bot, monkeypatch):
+    monkeypatch.setattr("services.secret_santa.SEND_DELAY_SECONDS", 0)
+    guild = bot.guilds[0]
+    guild.text_channels = guild.voice_channels = []
+    store = bot.get_cog("SecretSanta").store
+    people = [Participant(i, f"p{i}") for i in (1, 2, 3)]
+    store.create_draw(guild.id, 2026, 1, people, {1: 2, 2: 3, 3: 1})
+    for giver in (1, 2):
+        store.mark_sent(guild.id, 2026, giver)
+    received = []
+
+    async def fetch_user(user_id):
+        async def send(text):
+            received.append(user_id)
+        return SimpleNamespace(id=user_id, send=send)
+
+    monkeypatch.setattr(bot, "fetch_user", fetch_user)
+    url = f"/admin/api/guilds/{guild.id}"
+
+    before = (await admin.get(url)).json()["santa"]
+    assert before == {"sending": False, "participants": [
+        {"name": "p1", "sent": True}, {"name": "p2", "sent": True}, {"name": "p3", "sent": False}]}
+
+    store.set_enabled(False)
+    assert (await admin.post(f"{url}/santa/retry")).status_code == 409
+    store.set_enabled(True)
+    assert (await admin.post(f"{url}/santa/retry")).status_code == 202
+    async with asyncio.timeout(5):
+        while store.progress(guild.id, 2026)[1]:
+            await asyncio.sleep(0.01)
+    assert received == [3]

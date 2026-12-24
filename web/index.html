@@ -19,6 +19,7 @@
       <a href="#modules"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Modules</a>
       <a href="#commandes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7l5 5-5 5M12 18h7"/></svg>Commandes</a>
       <a href="#journal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>Journal</a>
+      <a href="#reglages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg>Réglages</a>
     </nav>
     <button type="button" id="logout" class="btn">Se déconnecter</button>
   </aside>
@@ -29,15 +30,51 @@
       <dl class="stats">
         <div class="card"><dd id="stat-guilds">–</dd><dt>Serveurs</dt></div>
         <div class="card"><dd id="stat-members">–</dd><dt>Membres au total</dt></div>
-        <div class="card"><dd id="stat-targets">–</dd><dt>Targets</dt></div>
+        <div class="card"><dd id="stat-uses">–</dd><dt>Commandes sur 14 jours</dt></div>
         <div class="card"><dd id="stat-errors">–</dd><dt>Erreurs récentes</dt></div>
       </dl>
       <h2>Serveurs</h2>
       <ul id="guilds"></ul>
+      <div class="split wide-left">
+        <section class="card">
+          <h2>Commandes utilisées</h2>
+          <p class="muted">Par jour, sur les 14 derniers jours</p>
+          <div id="chart"></div>
+          <details><summary>Voir en tableau</summary><table id="chart-table"></table></details>
+        </section>
+        <section class="card">
+          <h2>Les plus utilisées</h2>
+          <ol id="top" class="rows"></ol>
+        </section>
+      </div>
       <section class="card">
         <div class="title"><h2>Activité récente</h2><a href="#journal">Tout le journal</a></div>
         <ul id="recent" class="log"></ul>
       </section>
+    </section>
+
+    <section id="page-serveur" class="view">
+      <a href="#accueil" class="back">Retour à l'accueil</a>
+      <div id="guild-head" class="card-head"></div>
+      <div class="split">
+        <div class="stack">
+          <section class="card">
+            <h2>En vocal</h2>
+            <div id="voice"></div>
+          </section>
+          <section class="card" id="guild-santa"></section>
+        </div>
+        <div class="stack">
+          <form id="message-form" class="card">
+            <h2>Envoyer un message</h2>
+            <label>Salon<select id="message-channel" required></select></label>
+            <label>Message<textarea id="message-content" required maxlength="2000" rows="4"></textarea></label>
+            <p class="muted">Écrit par le bot. @everyone et les rôles ne notifient personne.</p>
+            <button class="btn primary">Envoyer</button>
+          </form>
+          <section class="card" id="guild-facts"></section>
+        </div>
+      </div>
     </section>
 
     <section id="page-modules" class="view">
@@ -73,20 +110,38 @@
 
     <section id="page-commandes" class="view">
       <h1>Commandes</h1>
-      <form id="prefix-form" class="card">
-        <label for="prefix"><strong>Préfixe</strong>À taper devant chaque commande, sur tous les serveurs.</label>
-        <input id="prefix" required maxlength="5" pattern="[^\s`]+" title="1 à 5 caractères, sans espace" autocomplete="off" spellcheck="false">
-        <button class="btn primary">Enregistrer</button>
-      </form>
       <div id="commands" class="stack"></div>
     </section>
 
     <section id="page-journal" class="view">
       <div class="title">
         <h1>Journal</h1>
+        <input id="search" type="search" placeholder="Chercher dans le journal" aria-label="Chercher dans le journal">
         <label class="filter">Alertes et erreurs seulement<input type="checkbox" role="switch" id="problems"></label>
       </div>
       <div id="entries" class="stack"></div>
+    </section>
+
+    <section id="page-reglages" class="view">
+      <h1>Réglages</h1>
+      <form id="prefix-form" class="card setting">
+        <label for="prefix"><strong>Préfixe</strong>À taper devant chaque commande, sur tous les serveurs.</label>
+        <input id="prefix" required maxlength="5" pattern="[^\s`]+" title="1 à 5 caractères, sans espace" autocomplete="off" spellcheck="false">
+        <button class="btn primary">Enregistrer</button>
+      </form>
+      <form id="status-form" class="card setting">
+        <label for="bot-status"><strong>Statut Discord</strong>Affiché sous le nom du bot : « Joue à … ».</label>
+        <input id="bot-status" required maxlength="128" autocomplete="off">
+        <button class="btn primary">Enregistrer</button>
+      </form>
+      <section class="card setting">
+        <div class="label"><strong>Ajouter le bot à un serveur</strong>Ouvre Discord avec les permissions dont Uchuu a besoin.</div>
+        <a id="invite" class="btn" target="_blank" rel="noopener">Inviter Uchuu</a>
+      </section>
+      <section class="card">
+        <h2>Connexion</h2>
+        <dl id="health" class="facts"></dl>
+      </section>
     </section>
   </main>
 

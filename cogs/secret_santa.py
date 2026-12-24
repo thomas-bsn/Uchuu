@@ -492,13 +492,20 @@ class SecretSanta(commands.Cog, description="🎅 Secret Santa"):
         if ctx.author.id != organizer_id:
             await ctx.send(NOT_THE_ORGANIZER)
             return
+        report = await self.resend_failed(guild_id, year)
+        total = report.sent + len(report.failed)
+        if not total:
+            await ctx.send("✅ Tous les MP ont déjà été envoyés.")
+            return
+        await self._private(ctx, delivery_summary(report, total, ctx.prefix))
+
+    def is_sending(self, guild_id: int) -> bool:
+        return self._lock(guild_id).locked()
+
+    async def resend_failed(self, guild_id: int, year: int) -> DeliveryReport:
+        """Renvoie les MP en attente, un seul envoi à la fois par serveur (commande et page /admin)."""
         async with self._lock(guild_id):
-            _, waiting = await asyncio.to_thread(self.store.progress, guild_id, year)
-            if not waiting:
-                await ctx.send("✅ Tous les MP ont déjà été envoyés.")
-                return
-            report = await deliver_pending(self.store, self.bot.fetch_user, guild_id, year)
-        await self._private(ctx, delivery_summary(report, len(waiting), ctx.prefix))
+            return await deliver_pending(self.store, self.bot.fetch_user, guild_id, year)
 
     @santa_group.command(
         name="info",
