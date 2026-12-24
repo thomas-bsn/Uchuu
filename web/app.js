@@ -2,7 +2,7 @@ const $ = (id) => document.getElementById(id);
 const REFRESH_MS = 15000;
 const VIEWS = ["accueil", "modules", "commandes", "journal", "reglages", "serveur"];
 const DAYS = 14;
-const LEVELS = { INFO: "Info", WARNING: "Alerte", ERROR: "Erreur", CRITICAL: "Erreur" };
+const LEVELS = { INFO: "", WARNING: "Alerte", ERROR: "Erreur", CRITICAL: "Erreur" };
 const GROUPS = { santa: "Secret Santa", troll: "Troll" };
 let state = null;
 let noticeTimer;
@@ -66,34 +66,43 @@ const picture = (url, name) => (url ? el("img", { src: url, alt: "" }) : name[0]
 
 /* Accueil */
 
+const TINTS = ["#4f46e5", "#0f766e", "#b4460f", "#be185d", "#1d6fa5"];
+const DAY_SECONDS = 86400;
+
 function fact(name, value) {
   return el("div", {}, el("dt", { textContent: name }), el("dd", { textContent: value }));
 }
 
-function guildFacts(guild) {
-  const facts = el("dl", { className: "facts" }, fact("Membres", guild.members.toLocaleString("fr-FR")));
-  if (guild.joined_at) facts.append(fact("Présent depuis", new Date(guild.joined_at * 1000).toLocaleDateString("fr-FR", { dateStyle: "medium" })));
-  if (guild.shameless) {
-    const active = state.shameless.filter((m) => m.active).map((m) => m.name);
-    facts.append(fact("Shameless", active.join(", ") || "Aucun module configuré"));
-  }
-  return facts;
+function guildIcon(guild) {
+  const icon = el("span", { className: "icon", ariaHidden: "true" }, picture(guild.icon, guild.name));
+  // Couleur stable par serveur, tirée des derniers chiffres de son ID
+  if (!guild.icon) icon.style.background = TINTS[Number(guild.id.slice(-4)) % TINTS.length];
+  return icon;
 }
 
-function santaMeter({ year, sent, total }, label = `Secret Santa ${year}`) {
+const members = (n) => `${n.toLocaleString("fr-FR")} membre${n > 1 ? "s" : ""}`;
+
+function guildRow(guild) {
+  const failed = guild.santa ? guild.santa.total - guild.santa.sent : 0;
+  const row = el("a", { href: `#serveur/${guild.id}` }, guildIcon(guild),
+    el("span", { className: "grow" }, el("strong", { textContent: guild.name }),
+      el("small", { textContent: members(guild.members) }),
+      failed ? el("small", { className: "warn", textContent: `Secret Santa : ${failed} MP à relancer` }) : ""));
+  if (guild.in_voice) row.append(el("span", { className: "badge on", textContent: `${guild.in_voice} en vocal` }));
+  return el("li", {}, row);
+}
+
+function santaMeter({ year, sent, total }) {
   return el("div", { className: "meter" },
-    el("div", {}, label, el("span", { textContent: `${sent} MP envoyés sur ${total}` })),
+    el("div", {}, "Tirages", el("span", { textContent: `${sent} MP envoyés sur ${total}` })),
     el("progress", { value: sent, max: total, ariaLabel: `MP du Secret Santa ${year}` }));
 }
 
-const guildIcon = (guild) => el("span", { className: "icon", ariaHidden: "true" }, picture(guild.icon, guild.name));
-
-function guildCard(guild) {
-  const card = el("li", { className: "card guild" },
-    el("div", { className: "card-head" }, guildIcon(guild), el("h3", {}, el("a", { href: `#serveur/${guild.id}`, textContent: guild.name }))),
-    guildFacts(guild));
-  if (guild.santa) card.append(santaMeter(guild.santa));
-  return card;
+function since(timestamp) {
+  const minutes = Math.max(Math.round((Date.now() / 1000 - timestamp) / 60), 1);
+  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 48 * 60) return `${Math.round(minutes / 60)} h`;
+  return `${Math.round(minutes / 1440)} jours`;
 }
 
 function askToLeave(guild, button) {
@@ -109,18 +118,32 @@ function askToLeave(guild, button) {
 }
 
 function renderHome() {
-  $("status").className = state.bot.online ? "online" : "offline";
-  $("status").textContent = state.bot.online ? "En ligne" : "Hors ligne";
-  const errors = state.journal.filter((e) => e.level === "ERROR" || e.level === "CRITICAL").length;
+  const { online, started_at, status } = state.bot;
+  $("status").className = online ? "online" : "offline";
+  $("status").textContent = online ? "En ligne" : "Hors ligne";
+  const errors = state.journal.filter((e) => ["ERROR", "CRITICAL"].includes(e.level) && e.at > Date.now() / 1000 - DAY_SECONDS).length;
+  $("headline").textContent = !online ? "Uchuu est hors ligne"
+    : errors ? `${errors} erreur${errors > 1 ? "s" : ""} depuis 24 h` : "Tout fonctionne";
+  $("subline").textContent = online ? `Démarré il y a ${since(started_at)}, joue à « ${status} ».` : "Le bot essaie de se reconnecter à Discord.";
+  $("see-errors").hidden = !errors;
+  const sum = (key) => state.guilds.reduce((total, guild) => total + guild[key], 0).toLocaleString("fr-FR");
   $("stat-guilds").textContent = state.guilds.length;
-  $("stat-members").textContent = state.guilds.reduce((sum, g) => sum + g.members, 0).toLocaleString("fr-FR");
-  $("stat-errors").textContent = errors;
-  $("stat-errors").classList.toggle("bad", errors > 0);
+  $("stat-members").textContent = sum("members");
+  $("stat-voice").textContent = sum("in_voice");
   state.guilds.sort((a, b) => b.members - a.members);
-  $("guilds").replaceChildren(...state.guilds.map(guildCard));
-  if (!state.guilds.length) $("guilds").append(el("li", { className: "empty", textContent: "Uchuu n'est sur aucun serveur. Invite-le depuis le portail développeur Discord." }));
+  $("guilds").replaceChildren(...state.guilds.map(guildRow));
+  if (!state.guilds.length) $("guilds").append(el("li", { className: "empty", textContent: "Aucun serveur. Invite le bot depuis Réglages." }));
+  $("side-guilds").replaceChildren(...state.guilds.map((guild) => el("li", {}, el("a", { href: `#serveur/${guild.id}` }, guildIcon(guild), el("span", { textContent: guild.name })))));
+  markCurrent();
   renderUsage();
-  $("recent").replaceChildren(...state.journal.slice(0, 5).map((e) => logLine(e)));
+  $("recent").replaceChildren(...state.journal.slice(0, 6).map(logLine));
+}
+
+function logLine(entry) {
+  const label = LEVELS[entry.level] ?? entry.level;
+  return el("li", { className: entry.level },
+    el("time", { textContent: new Date(entry.at * 1000).toLocaleTimeString("fr-FR", { timeStyle: "short" }) }),
+    el("span", {}, label ? el("b", { textContent: label }) : "", entry.text));
 }
 
 function renderUsage() {
@@ -158,16 +181,12 @@ function renderUsage() {
     ...days.map((day) => el("tr", {}, el("td", { textContent: short(day.date) }), el("td", { textContent: day.count }))));
 
   const top = [...byCommand].sort((a, b) => b[1] - a[1]).slice(0, 5);
-  $("top").replaceChildren(...top.map(([command, count]) => el("li", {},
-    el("div", {}, el("code", { textContent: state.prefix + command })), el("b", { textContent: count.toLocaleString("fr-FR") }))));
+  $("top").replaceChildren(...top.map(([command, count]) => {
+    const row = el("li", {}, el("code", { textContent: state.prefix + command }), el("b", { textContent: count.toLocaleString("fr-FR") }));
+    row.style.setProperty("--share", `${(count / top[0][1]) * 100}%`);
+    return row;
+  }));
   if (!top.length) $("top").append(el("li", { className: "empty", textContent: "Rien pour l'instant." }));
-}
-
-function logLine(entry) {
-  return el("li", {},
-    el("time", { textContent: new Date(entry.at * 1000).toLocaleTimeString("fr-FR") }),
-    el("span", { className: `level ${entry.level}`, textContent: LEVELS[entry.level] ?? entry.level }),
-    el("span", { textContent: entry.text }));
 }
 
 /* Page d'un serveur */
@@ -178,10 +197,14 @@ async function renderGuild() {
   if (document.body.dataset.view !== "serveur" || !state) return;
   const guild = openGuild();
   if (!guild) { location.hash = "accueil"; return; }
-  $("guild-head").replaceChildren(guildIcon(guild), el("h1", { textContent: guild.name }));
   const leave = el("button", { type: "button", className: "btn danger", textContent: "Quitter ce serveur" });
   leave.addEventListener("click", () => askToLeave(guild, leave));
-  $("guild-facts").replaceChildren(el("h2", { textContent: "Le serveur" }), guildFacts(guild), el("div", { className: "card-foot" }, leave));
+  const joined = guild.joined_at && new Date(guild.joined_at * 1000).toLocaleDateString("fr-FR", { dateStyle: "long" });
+  const badges = guild.shameless ? state.shameless.filter((m) => m.active).map((m) => el("span", { className: "badge", textContent: m.name })) : [];
+  $("guild-head").replaceChildren(el("div", { className: "title" }, guildIcon(guild),
+    el("div", { className: "grow" }, el("h1", { textContent: guild.name }),
+      el("p", { className: "muted", textContent: members(guild.members) + (joined ? `, Uchuu y est depuis le ${joined}` : "") })), leave),
+    ...(badges.length ? [el("div", { className: "badges" }, "Shameless", ...badges)] : []));
 
   let details;
   try {
@@ -214,7 +237,7 @@ function renderSanta(guild, santa) {
   card.hidden = !guild.santa;
   if (!guild.santa) return;
   const missing = santa.participants.filter((p) => !p.sent);
-  const nodes = [el("h2", { textContent: `Secret Santa ${guild.santa.year}` }), santaMeter(guild.santa, "Tirages")];
+  const nodes = [el("h2", { textContent: `Secret Santa ${guild.santa.year}` }), santaMeter(guild.santa)];
   if (missing.length) {
     const retry = el("button", { type: "button", className: "btn", disabled: santa.sending,
       textContent: santa.sending ? "Envoi en cours…" : `Relancer ${missing.length > 1 ? `les ${missing.length} MP` : "le MP"} en échec` });
@@ -286,13 +309,18 @@ function render() {
   renderGuild();
 }
 
+function markCurrent() {
+  const here = location.hash || "#accueil";
+  document.querySelectorAll("aside a").forEach((link) => {
+    if (link.hash === here) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+}
+
 function route() {
   const view = VIEWS.find((name) => name === location.hash.slice(1).split("/")[0]) ?? "accueil";
   document.body.dataset.view = view;
-  document.querySelectorAll("nav a").forEach((link) => {
-    if (link.hash === `#${view === "serveur" ? "accueil" : view}`) link.setAttribute("aria-current", "page");
-    else link.removeAttribute("aria-current");
-  });
+  markCurrent();
   scrollTo(0, 0);
   renderGuild();
 }

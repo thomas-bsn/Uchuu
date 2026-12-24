@@ -21,41 +21,57 @@
       <a href="#journal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>Journal</a>
       <a href="#reglages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg>Réglages</a>
     </nav>
+    <div class="side-guilds">
+      <h2>Serveurs</h2>
+      <ul id="side-guilds"></ul>
+    </div>
     <button type="button" id="logout" class="btn">Se déconnecter</button>
   </aside>
 
   <main>
     <section id="page-accueil" class="view">
-      <h1>Accueil</h1>
-      <dl class="stats">
-        <div class="card"><dd id="stat-guilds">–</dd><dt>Serveurs</dt></div>
-        <div class="card"><dd id="stat-members">–</dd><dt>Membres au total</dt></div>
-        <div class="card"><dd id="stat-uses">–</dd><dt>Commandes sur 14 jours</dt></div>
-        <div class="card"><dd id="stat-errors">–</dd><dt>Erreurs récentes</dt></div>
-      </dl>
-      <h2>Serveurs</h2>
-      <ul id="guilds"></ul>
+      <header class="card overview">
+        <div class="title">
+          <div>
+            <h1 id="headline">Chargement…</h1>
+            <p id="subline" class="muted"></p>
+          </div>
+          <a id="see-errors" class="btn" href="#journal" hidden>Voir dans le journal</a>
+        </div>
+        <dl class="stats">
+          <div><dt>Serveurs</dt><dd id="stat-guilds">–</dd></div>
+          <div><dt>Membres</dt><dd id="stat-members">–</dd></div>
+          <div><dt>En vocal</dt><dd id="stat-voice">–</dd></div>
+          <div><dt>Commandes sur 14 jours</dt><dd id="stat-uses">–</dd></div>
+        </dl>
+      </header>
       <div class="split wide-left">
-        <section class="card">
-          <h2>Commandes utilisées</h2>
-          <p class="muted">Par jour, sur les 14 derniers jours</p>
-          <div id="chart"></div>
-          <details><summary>Voir en tableau</summary><table id="chart-table"></table></details>
-        </section>
-        <section class="card">
-          <h2>Les plus utilisées</h2>
-          <ol id="top" class="rows"></ol>
-        </section>
+        <div class="stack">
+          <section class="card">
+            <h2>Commandes par jour</h2>
+            <div id="chart"></div>
+            <details><summary>Voir en tableau</summary><table id="chart-table"></table></details>
+          </section>
+          <section class="card">
+            <div class="title"><h2>Activité récente</h2><a href="#journal">Tout le journal</a></div>
+            <ul id="recent" class="log"></ul>
+          </section>
+        </div>
+        <div class="stack">
+          <section class="card">
+            <h2>Serveurs</h2>
+            <ul id="guilds" class="links"></ul>
+          </section>
+          <section class="card">
+            <h2>Les plus utilisées</h2>
+            <ol id="top" class="ranking"></ol>
+          </section>
+        </div>
       </div>
-      <section class="card">
-        <div class="title"><h2>Activité récente</h2><a href="#journal">Tout le journal</a></div>
-        <ul id="recent" class="log"></ul>
-      </section>
     </section>
 
     <section id="page-serveur" class="view">
-      <a href="#accueil" class="back">Retour à l'accueil</a>
-      <div id="guild-head" class="card-head"></div>
+      <header id="guild-head" class="card overview"></header>
       <div class="split">
         <div class="stack">
           <section class="card">
@@ -72,7 +88,6 @@
             <p class="muted">Écrit par le bot. @everyone et les rôles ne notifient personne.</p>
             <button class="btn primary">Envoyer</button>
           </form>
-          <section class="card" id="guild-facts"></section>
         </div>
       </div>
     </section>
@@ -83,19 +98,18 @@
         <div class="stack">
           <section class="card">
             <label class="module">
-              <span><strong>Secret Santa</strong>Tirage au sort, envoi des MP et relances.</span>
+              <span class="icon santa"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11h16v9H4zM3 7h18v4H3zM12 7v13M12 7c-2-5-7-4-5 0M12 7c2-5 7-4 5 0"/></svg></span><span><strong>Secret Santa</strong>Tirage au sort, envoi des MP et relances.</span>
               <input type="checkbox" role="switch" data-toggle="santa">
             </label>
           </section>
           <section class="card">
-            <h2>Shameless</h2>
-            <p class="muted">Réglé par les variables du déploiement sur Forgeyard.</p>
+            <div class="module"><span class="icon shameless"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v6a4 4 0 0 1-8 0zM8 6H4c0 4 2 5 4 5M16 6h4c0 4-2 5-4 5M12 14v6M8 20h8"/></svg></span><span><strong>Shameless</strong>Se règle dans les variables sur Forgeyard.</span></div>
             <ul id="shameless" class="rows"></ul>
           </section>
         </div>
         <section class="card">
           <label class="module">
-            <span><strong>Mode troll</strong>Le bot répond n'importe quoi aux targets.</span>
+            <span class="icon troll"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 14c1.5 3 6.500 3 8 0zM8 9l2 1M16 9l-2 1"/></svg></span><span><strong>Mode troll</strong>Le bot répond n'importe quoi aux targets.</span>
             <input type="checkbox" role="switch" data-toggle="troll">
           </label>
           <ul id="targets" class="rows"></ul>

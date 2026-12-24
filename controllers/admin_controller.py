@@ -165,6 +165,7 @@ async def read_state(bot, settings) -> dict:
             "name": guild.name,
             "icon": guild.icon.with_size(128).url if guild.icon else None,
             "members": guild.member_count,
+            "in_voice": sum(len(channel.members) for channel in guild.voice_channels),
             "joined_at": guild.me.joined_at.timestamp() if guild.me and guild.me.joined_at else None,
             "shameless": guild.id == shameless.guild_id,
             "santa": progress,

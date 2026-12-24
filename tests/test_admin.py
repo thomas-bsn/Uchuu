@@ -26,6 +26,7 @@ class Guild:
     icon = None
     member_count = 12
     me = None
+    voice_channels = ()
 
     def __init__(self, guild_id, name):
         self.id, self.name, self.left = guild_id, name, False
@@ -212,6 +213,7 @@ async def test_guild_page_and_message(admin, bot):
     url = f"/admin/api/guilds/{guild.id}"
 
     page = (await admin.get(url)).json()
+    assert (await admin.get("/admin/api/state")).json()["guilds"][0]["in_voice"] == 1
     assert [c["name"] for c in page["channels"]] == ["général"]
     assert page["voice"] == [{"name": "vocal", "members": [{"name": "Alice", "avatar": "u"}]}]
 
