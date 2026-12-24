@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import sys
 import threading
@@ -11,10 +12,12 @@ from dotenv import load_dotenv
 from bot_settings import BotSettings, SettingsError
 from internal_api import create_internal_api
 
+logger = logging.getLogger(__name__)
+
 EXTENSIONS = [
     "commands.ping",
-    "commands.on_message",
-    "commands.helps",
+    "commands.troll",
+    "commands.help",
     "commands.clean",
     "commands.profile_pictures",
     "cogs.shameless_team_moves",
@@ -39,6 +42,26 @@ class MyBot(commands.Bot):
 
         for ext in EXTENSIONS:
             await self.load_extension(ext)
+
+    async def on_command_error(self, ctx, error):
+        """Réponse commune à toutes les commandes ; une erreur inattendue part dans les logs."""
+        if isinstance(error, commands.CommandNotFound):
+            return
+        usage = f"Voir `{ctx.prefix}help {ctx.command.qualified_name}`." if ctx.command else ""
+        if isinstance(error, commands.PrivateMessageOnly):
+            text = "❌ Commande à utiliser en MP avec le bot."
+        elif isinstance(error, commands.NoPrivateMessage):
+            text = "❌ Commande utilisable uniquement sur un serveur."
+        elif isinstance(error, commands.CheckFailure):
+            text = "⛔ Tu n'es pas autorisé à utiliser cette commande."
+        elif isinstance(error, commands.MissingRequiredArgument):
+            text = f"❌ Argument manquant : `{error.param.name}`. {usage}"
+        elif isinstance(error, commands.UserInputError):
+            text = f"❌ Argument invalide. {usage}"
+        else:
+            logger.error("commande %s : erreur inattendue", ctx.command, exc_info=error)
+            text = "❌ Erreur inattendue, voir les logs du bot."
+        await ctx.send(text)
 
     async def on_ready(self):
         print(f"{self.user.name} est prêt.")
