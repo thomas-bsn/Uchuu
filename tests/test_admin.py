@@ -74,6 +74,8 @@ async def admin(bot, web_settings):
 async def test_access_needs_the_password_and_is_off_without_one(bot, bot_settings, web_settings, monkeypatch):
     monkeypatch.setattr("controllers.admin_controller.asyncio.sleep", no_sleep)
     async with make_client(bot, web_settings, headers={"X-Uchuu": "1"}) as client:
+        home = await client.get("/")
+        assert home.status_code == 307 and home.headers["location"] == "/admin"
         page = await client.get("/admin")
         assert page.status_code == 401 and "app.js" not in page.text  # page de connexion
         assert (await client.get("/admin/style.css")).status_code == 200
@@ -82,6 +84,7 @@ async def test_access_needs_the_password_and_is_off_without_one(bot, bot_setting
             assert (await client.get(f"/admin/{path}")).status_code == 401
         assert (await client.get("/admin/index.html")).status_code == 404
     async with make_client(bot, bot_settings, headers={"X-Uchuu": "1"}) as client:
+        assert (await client.get("/")).status_code == 404
         assert (await client.get("/admin")).status_code == 404
         assert (await client.post("/admin/login", json={"password": ""})).status_code == 404
 
