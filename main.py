@@ -1,7 +1,9 @@
 import asyncio
+import logging
 import os
 import sys
 import threading
+import time
 
 import discord
 import uvicorn
@@ -10,11 +12,15 @@ from dotenv import load_dotenv
 
 from bot_settings import BotSettings, SettingsError
 from internal_api import create_internal_api
+from services.bot_store import BotStore
+from services.journal import JournalHandler
+
+logger = logging.getLogger(__name__)
 
 EXTENSIONS = [
     "commands.ping",
-    "commands.on_message",
-    "commands.helps",
+    "commands.troll",
+    "commands.help",
     "commands.clean",
     "commands.profile_pictures",
     "cogs.shameless_team_moves",
@@ -30,8 +36,16 @@ class MyBot(commands.Bot):
     """Porte la config unique : chaque `setup(bot)` d'extension la passe à son cog."""
 
     def __init__(self, settings: BotSettings):
-        super().__init__(command_prefix=settings.discord.prefix, intents=discord.Intents.all())
+        self.store = BotStore(settings.shameless.db_path)
+        super().__init__(command_prefix=self.store.prefix() or settings.discord.prefix, intents=discord.Intents.all())
         self.settings = settings
+        self.started_at = time.time()
+
+    async def set_prefix(self, prefix: str) -> None:
+        """Change le préfixe tout de suite et pour les prochains démarrages."""
+        await asyncio.to_thread(self.store.set_prefix, prefix)
+        self.command_prefix = prefix
+        logger.info("préfixe des commandes : %s", prefix)
 
     async def setup_hook(self):
         # Ici on est dans le bon contexte async, donc OK
@@ -40,9 +54,40 @@ class MyBot(commands.Bot):
         for ext in EXTENSIONS:
             await self.load_extension(ext)
 
+    async def set_status(self, status: str) -> None:
+        await asyncio.to_thread(self.store.set_status, status)
+        if self.is_ready():  # sinon on_ready l'appliquera
+            await self.change_presence(activity=discord.Game(status))
+        logger.info("statut Discord : %s", status)
+
+    async def on_command_completion(self, ctx):
+        # Jamais les arguments : `santa <numéro>` y révélerait un binôme
+        logger.info("%s a utilisé %s (%s)", ctx.author, ctx.command.qualified_name, ctx.guild or "MP")
+        await asyncio.to_thread(self.store.add_command_use, ctx.command.qualified_name)
+
+    async def on_command_error(self, ctx, error):
+        """Réponse commune à toutes les commandes ; une erreur inattendue part dans les logs."""
+        if isinstance(error, commands.CommandNotFound):
+            return
+        usage = f"Voir `{ctx.prefix}help {ctx.command.qualified_name}`." if ctx.command else ""
+        if isinstance(error, commands.PrivateMessageOnly):
+            text = "❌ Commande à utiliser en MP avec le bot."
+        elif isinstance(error, commands.NoPrivateMessage):
+            text = "❌ Commande utilisable uniquement sur un serveur."
+        elif isinstance(error, commands.CheckFailure):
+            text = "⛔ Tu n'es pas autorisé à utiliser cette commande."
+        elif isinstance(error, commands.MissingRequiredArgument):
+            text = f"❌ Argument manquant : `{error.param.name}`. {usage}"
+        elif isinstance(error, commands.UserInputError):
+            text = f"❌ Argument invalide. {usage}"
+        else:
+            logger.error("commande %s : erreur inattendue", ctx.command, exc_info=error)
+            text = "❌ Erreur inattendue, voir les logs du bot."
+        await ctx.send(text)
+
     async def on_ready(self):
         print(f"{self.user.name} est prêt.")
-        await self.change_presence(activity=discord.Game(self.settings.discord.status))
+        await self.change_presence(activity=discord.Game(self.store.status() or self.settings.discord.status))
 
 
 def run_internal_api(bot: MyBot, settings: BotSettings):
@@ -64,8 +109,15 @@ def main():
         sys.exit(str(error))
 
     bot = MyBot(settings)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=[logging.StreamHandler(), JournalHandler(bot.store)],
+    )
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # une ligne par requête sinon
+
     threading.Thread(target=run_internal_api, args=(bot, settings), daemon=True).start()
-    bot.run(settings.discord.token)
+    bot.run(settings.discord.token, log_handler=None)  # logs déjà configurés ci-dessus
 
 
 if __name__ == "__main__":

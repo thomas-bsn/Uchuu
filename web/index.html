@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Uchuu</title>
+  <link rel="icon" href="/admin/logo.png">
+  <link rel="stylesheet" href="/admin/style.css">
+  <script src="/admin/app.js" defer></script>
+</head>
+<body class="app" data-view="accueil">
+  <svg hidden aria-hidden="true">
+    <symbol id="i-exit" viewBox="0 0 24 24"><path d="M10 4H5v16h5M15 8l4 4-4 4M19 12H9"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 5v9M12 18.500v.01"/></symbol>
+    <symbol id="i-gift" viewBox="0 0 24 24"><path d="M4 11h16v9H4zM3 7h18v4H3zM12 7v13M12 7c-2-5-7-4-5 0M12 7c2-5 7-4 5 0"/></symbol>
+    <symbol id="i-laugh" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 14c1.5 3 6.500 3 8 0zM8 9l2 1M16 9l-2 1"/></symbol>
+    <symbol id="i-cup" viewBox="0 0 24 24"><path d="M8 4h8v6a4 4 0 0 1-8 0zM8 6H4c0 4 2 5 4 5M16 6h4c0 4-2 5-4 5M12 14v6M8 20h8"/></symbol>
+    <symbol id="i-voice" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6M18.500 6.500a8 8 0 0 1 0 11"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3L10 14M21 3l-7 18-4-7-7-4z"/></symbol>
+    <symbol id="i-hash" viewBox="0 0 24 24"><path d="M9 4L7 20M17 4l-2 16M4 9h16M3 15h16"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H10l-5 4v-4H4z"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M5 20v-7M12 20V4M19 20v-11"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M12 18h7"/></symbol>
+  </svg>
+  <aside>
+    <div class="brand">
+      <img src="/admin/logo.png" alt="" width="40" height="40">
+      <div><strong>Uchuu</strong><span id="status">Connexion…</span></div>
+    </div>
+    <nav aria-label="Pages">
+      <span id="marker" aria-hidden="true" hidden></span>
+      <a href="#accueil"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>Accueil</a>
+      <a href="#modules"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Modules</a>
+      <a href="#commandes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7l5 5-5 5M12 18h7"/></svg>Commandes</a>
+      <a href="#journal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>Journal</a>
+      <a href="#reglages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg>Réglages</a>
+    </nav>
+    <div class="side-guilds">
+      <h2>Serveurs</h2>
+      <ul id="side-guilds"></ul>
+    </div>
+    <button type="button" id="logout" class="btn"><svg aria-hidden="true"><use href="#i-exit"/></svg>Se déconnecter</button>
+  </aside>
+
+  <main>
+    <section id="page-accueil" class="view">
+      <header class="card hero">
+        <div class="hero-head">
+          <span id="hero-icon" class="icon"></span>
+          <div>
+            <h1 id="headline">Chargement…</h1>
+            <p id="all-good" class="muted" hidden>Rien à signaler depuis 24 h.</p>
+          </div>
+        </div>
+        <ul id="todo" class="links" hidden></ul>
+      </header>
+      <section class="card only-mobile">
+        <h2>Serveurs</h2>
+        <ul id="guilds" class="links"></ul>
+      </section>
+      <section class="card">
+        <h2><svg aria-hidden="true"><use href="#i-chart"/></svg><span id="usage-title">Commandes</span></h2>
+        <div id="usage" class="usage">
+          <div>
+            <div id="chart"></div>
+            <details><summary>Voir en tableau</summary><table id="chart-table"></table></details>
+          </div>
+          <ol id="top" class="ranking" aria-label="Commandes les plus utilisées"></ol>
+        </div>
+      </section>
+    </section>
+
+    <section id="page-serveur" class="view">
+      <header id="guild-head" class="card overview"></header>
+      <div class="split">
+        <div class="stack">
+          <section class="card">
+            <h2><svg aria-hidden="true"><use href="#i-voice"/></svg>En vocal</h2>
+            <div id="voice"></div>
+          </section>
+          <section class="card" id="guild-santa"></section>
+        </div>
+        <div class="stack">
+          <form id="message-form" class="card">
+            <h2><svg aria-hidden="true"><use href="#i-send"/></svg>Envoyer un message</h2>
+            <label>Salon<select id="message-channel" required></select></label>
+            <label>Message<textarea id="message-content" required maxlength="2000" rows="4"></textarea></label>
+            <p class="muted">Écrit par le bot. @everyone et les rôles ne notifient personne.</p>
+            <button class="btn primary">Envoyer</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <section id="page-modules" class="view">
+      <h1>Modules</h1>
+      <div class="split">
+        <div class="stack">
+          <section class="card">
+            <label class="module">
+              <span class="icon santa"><svg aria-hidden="true"><use href="#i-gift"/></svg></span><span><strong>Secret Santa</strong>Tirage au sort, envoi des MP et relances.</span>
+              <input type="checkbox" role="switch" data-toggle="santa">
+            </label>
+          </section>
+          <section class="card">
+            <div class="module"><span class="icon shameless"><svg aria-hidden="true"><use href="#i-cup"/></svg></span><span><strong>Shameless</strong><span id="shameless-where"></span></span></div>
+            <ul id="shameless" class="rows"></ul>
+          </section>
+        </div>
+        <section class="card">
+          <label class="module">
+            <span class="icon troll"><svg aria-hidden="true"><use href="#i-laugh"/></svg></span><span><strong>Mode troll</strong>Le bot répond n'importe quoi aux targets.</span>
+            <input type="checkbox" role="switch" data-toggle="troll">
+          </label>
+          <ul id="targets" class="rows"></ul>
+          <form id="target-form">
+            <label>ID Discord<input id="target-id" required inputmode="numeric" pattern="\d{15,20}" title="Un ID Discord : 15 à 20 chiffres" autocomplete="off"></label>
+            <label>Surnom<input id="target-name" maxlength="40" placeholder="Pseudo par défaut" autocomplete="off"></label>
+            <button class="btn primary">Ajouter la target</button>
+          </form>
+        </section>
+      </div>
+    </section>
+
+    <section id="page-commandes" class="view">
+      <h1>Commandes</h1>
+      <div id="commands" class="stack"></div>
+    </section>
+
+    <section id="page-journal" class="view">
+      <div class="title">
+        <h1>Journal</h1>
+        <input id="search" type="search" placeholder="Chercher dans le journal" aria-label="Chercher dans le journal">
+        <label class="filter">Alertes et erreurs seulement<input type="checkbox" role="switch" id="problems"></label>
+      </div>
+      <div id="entries" class="stack"></div>
+    </section>
+
+    <section id="page-reglages" class="view">
+      <h1>Réglages</h1>
+      <form id="prefix-form" class="card setting">
+        <span class="icon"><svg aria-hidden="true"><use href="#i-hash"/></svg></span>
+        <label for="prefix"><strong>Préfixe</strong>À taper devant chaque commande, sur tous les serveurs.</label>
+        <input id="prefix" required maxlength="5" pattern="[^\s`]+" title="1 à 5 caractères, sans espace" autocomplete="off" spellcheck="false">
+        <button class="btn primary">Enregistrer</button>
+      </form>
+      <form id="status-form" class="card setting">
+        <span class="icon status"><svg aria-hidden="true"><use href="#i-chat"/></svg></span>
+        <label for="bot-status"><strong>Statut Discord</strong>Affiché sous le nom du bot : « Joue à … ».</label>
+        <input id="bot-status" required maxlength="128" autocomplete="off">
+        <button class="btn primary">Enregistrer</button>
+      </form>
+      <section class="card setting">
+        <span class="icon invite"><svg aria-hidden="true"><use href="#i-plus"/></svg></span>
+        <div class="label"><strong>Ajouter le bot à un serveur</strong>Ouvre Discord avec les permissions dont Uchuu a besoin.</div>
+        <a id="invite" class="btn" target="_blank" rel="noopener">Inviter Uchuu</a>
+      </section>
+      <section class="card">
+        <h2><svg aria-hidden="true"><use href="#i-pulse"/></svg>État technique</h2>
+        <dl id="health" class="facts"></dl>
+      </section>
+    </section>
+  </main>
+
+  <p id="notice" role="status" hidden></p>
+  <dialog id="leave" aria-labelledby="leave-title">
+    <form method="dialog">
+      <div id="leave-icon"></div>
+      <h2 id="leave-title"></h2>
+      <p id="leave-text" class="muted"></p>
+      <div class="card-foot">
+        <button value="cancel" class="btn">Rester</button>
+        <button value="leave" class="btn danger">Quitter le serveur</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -1,6 +1,6 @@
 from discord.ext import commands
 
-class Ping(commands.Cog):
+class Ping(commands.Cog, description="🛠️ Utilitaires"):
     def __init__(self, bot):
         self.bot = bot
 

@@ -121,12 +121,16 @@ class FakeInteraction:
             async def send_message(self, content=None, *, ephemeral=False, **kw):
                 outer.outputs.append((content, ephemeral))
 
+            async def defer(self):
+                pass
+
             async def edit_message(self, *, content=None, view=None):
                 outer.outputs.append((content, True))
 
         self.response = Response()
 
-    async def edit_original_response(self, *, content=None, **kw):
+    async def edit_original_response(self, *, content=None, view=None):
+        self.view = view
         self.outputs.append((content, True))
 
     @property
@@ -151,6 +155,16 @@ class FakeAuthor:
         self._ctx.record("dm", content, view)
 
 
+class FakePostChannel:
+    mention = "<#3000>"
+
+    def __init__(self):
+        self.posts = []
+
+    async def send(self, content, **kw):
+        self.posts.append(content)
+
+
 class FakeCtx:
     """Contexte d'une commande à préfixe : outputs = [(\"channel\"|\"dm\", texte)]."""
 
@@ -162,6 +176,7 @@ class FakeCtx:
         self.outputs: list[tuple[str, str]] = []
         self.views: list = []
         self.author = FakeAuthor(self, user, authorized)
+        self.channel = FakePostChannel()
 
     def record(self, where, content, view=None):
         self.outputs.append((where, content))
@@ -193,7 +208,7 @@ async def bot(bot_settings, monkeypatch):
     cog_module = sys.modules["cogs.secret_santa"]
     monkeypatch.setattr(cog_module, "ORGANIZER_IDS", frozenset(range(1, 500)))
     monkeypatch.setattr(cog_module, "datetime", SimpleNamespace(now=lambda: SimpleNamespace(year=YEAR)))
-    await instance.load_extension("commands.helps")
+    await instance.load_extension("commands.help")
     instance.users_by_id = {}
 
     async def fetch_user(user_id):
@@ -219,7 +234,7 @@ def setup_server(bot, users, *, emoji="🎅", extra_reactors=(), can_read=True):
 
 
 async def prepare_draw(cog, bot, users, **kw):
-    """Joue `$$secret-santa draw` et renvoie (ctx, vue de confirmation)."""
+    """Joue `$$santa draw` et renvoie (ctx, vue de confirmation)."""
     guild, url = setup_server(bot, users, **kw)
     ctx = FakeCtx(guild, users[0])
     await cog.draw.callback(cog, ctx, url, "🎅")
@@ -338,7 +353,7 @@ async def test_emoji_variation_selector_and_missing_emoji():
 
 
 # =========================
-# $$secret-santa draw : workflow et confirmation
+# $$santa draw : workflow et confirmation
 # =========================
 
 async def test_draw_command_lists_participants_privately_and_does_not_draw(cog, bot):
@@ -469,7 +484,7 @@ async def test_failed_dm_keeps_assignments_and_never_redraws(cog, bot):
 
     result = interaction.texts[-1]
     assert "4/5" in result and users[2].name in result and "MP fermés" in result
-    assert "$$secret-santa retry" in result  # le préfixe du bot, pas un slash
+    assert "$$santa retry" in result  # le préfixe du bot, pas un slash
     assert len(received(users)) == 4
     sent, waiting = cog.store.progress(GUILD_ID, YEAR)
     assert sent == 4 and [w[0] for w in waiting] == [users[2].id]
@@ -584,7 +599,7 @@ async def test_status_requires_permission(cog):
 
 
 # =========================
-# $$secret-santa test
+# $$santa test
 # =========================
 
 async def test_test_command_sends_the_test_dm_and_changes_no_state(cog):
@@ -627,7 +642,7 @@ async def test_test_command_is_restricted(cog):
 
 
 # =========================
-# $$secret-santa info (budget, dates) et on / off
+# $$santa info (budget, dates) et on / off
 # =========================
 
 def infos_received(users):
@@ -751,16 +766,20 @@ def test_disabled_state_survives_restart(shameless_db_path):
 # =========================
 
 def test_commands_registered_on_the_bot_prefix_group(bot):
-    group = bot.get_command("secret-santa")
+    group = bot.get_command("santa")
 
     assert {c.name for c in group.commands} == {"test", "draw", "status", "retry", "info", "remind", "thanks", "ask", "on", "off"}
     assert not bot.tree.get_commands()  # plus aucune slash command
-    assert list(bot.get_command("secret-santa draw").clean_params) == ["message_url", "emoji"]
-    assert list(bot.get_command("secret-santa test").clean_params) == ["user"]
+    assert list(bot.get_command("santa draw").clean_params) == ["message_url", "emoji"]
+    assert list(bot.get_command("santa test").clean_params) == ["user"]
 
 
 class FakeHelpCtx:
-    def __init__(self):
+    def __init__(self, bot, user_id=ORGANIZER_ID, guild=True):
+        self.bot = bot
+        self.command = None
+        self.author = SimpleNamespace(id=user_id)
+        self.guild = SimpleNamespace(id=GUILD_ID) if guild else None
         self.sent = []
 
     async def send(self, content):
@@ -770,24 +789,35 @@ class FakeHelpCtx:
 async def test_help_lists_secret_santa_and_details_it(bot):
     helper = bot.get_cog("Help")
 
-    overview = FakeHelpCtx()
+    overview = FakeHelpCtx(bot)
     await helper.help_command.callback(helper, overview)
-    detail = FakeHelpCtx()
-    await helper.help_command.callback(helper, detail, "secret-santa")
+    detail = FakeHelpCtx(bot)
+    await helper.help_command.callback(helper, detail, "santa")
 
-    assert "secret-santa" in "\n".join(overview.sent)
+    assert "santa" in "\n".join(overview.sent)
     text = "\n".join(detail.sent)
-    for expected in ("secret-santa test", "secret-santa draw <message_url> <emoji>", "secret-santa status",
-                     "secret-santa retry", "Exemple : `$$secret-santa draw", "Permission", "Paramètres"):
+    for expected in ("santa test", "santa draw <message_url> <emoji>", "santa status",
+                     "santa retry", "Exemple : `$$santa draw", "Permission", "Paramètres"):
         assert expected in text
     assert all(len(chunk) <= 2000 for chunk in overview.sent + detail.sent)
 
 
+async def test_help_overview_hides_what_the_user_cannot_run(bot):
+    helper = bot.get_cog("Help")
+    stranger, in_dm = FakeHelpCtx(bot, user_id=9999), FakeHelpCtx(bot, user_id=9999, guild=False)
+
+    await helper.help_command.callback(helper, stranger)
+    await helper.help_command.callback(helper, in_dm)
+
+    assert "$$santa" not in stranger.sent[0] and "$$help" in stranger.sent[0]
+    assert "$$santa`" in in_dm.sent[0] and "santa-pairs" not in in_dm.sent[0]
+
+
 async def test_help_detail_of_a_subcommand_and_unknown_command(bot):
     helper = bot.get_cog("Help")
-    sub, unknown = FakeHelpCtx(), FakeHelpCtx()
+    sub, unknown = FakeHelpCtx(bot), FakeHelpCtx(bot)
 
-    await helper.help_command.callback(helper, sub, "secret-santa", "retry")
+    await helper.help_command.callback(helper, sub, "santa", "retry")
     await helper.help_command.callback(helper, unknown, "nimportequoi")
 
     assert "Organisateur du tirage uniquement" in sub.sent[0]
@@ -860,17 +890,105 @@ async def test_remind_without_draw_or_authorization_sends_nothing(cog, bot):
     assert not users[0].dms and not users[1].dms
 
 
-async def test_thanks_posts_everyone_in_the_channel_for_organizers_only(cog, bot):
+async def test_thanks_posts_everyone_only_after_an_organizer_confirms(cog, bot):
     users = make_users(2)
     ctx = FakeCtx(FakeGuild(users), users[0])
     await cog.thanks.callback(cog, ctx)
+    assert not ctx.channel.posts
+
+    await ctx.views[0].confirm.callback(FakeInteraction(ctx.guild, users[0]))
     denied = FakeCtx(FakeGuild(users), users[1], authorized=False)
     await cog.thanks.callback(cog, denied)
 
-    (text,) = ctx.texts_in("channel")
+    (text,) = ctx.channel.posts
     assert text.startswith("@everyone") and "Merci à tous" in text
-    assert "pas autorisé" in denied.texts[-1] and "@everyone" not in denied.texts[-1]
+    assert "pas autorisé" in denied.texts[-1] and not denied.views
 
+
+# =========================
+# PANNEAU
+# =========================
+
+def labels(view):
+    return [button.label for button in view.children]
+
+
+async def open_panel(cog, users, user=None, **kw):
+    ctx = FakeCtx(FakeGuild(users), user or users[0], **kw)
+    await cog.santa_group.callback(cog, ctx)
+    return ctx
+
+
+async def click(ctx, view, label):
+    interaction = FakeInteraction(ctx.guild, ctx.author)
+    await next(b for b in view.children if b.label == label).callback(interaction)
+    return interaction
+
+
+async def test_panel_only_offers_what_makes_sense_now(cog, bot):
+    users = make_users(3)
+    before = await open_panel(cog, users)
+    users[1].failure = discord.Forbidden
+    await full_draw(cog, bot, users)
+    organizer = await open_panel(cog, users)
+    other = await open_panel(cog, users, user=users[2])
+
+    assert labels(before.views[0]) == ["Tirage", "Tester les MP", "Désactiver"]
+    assert "Tirage" not in labels(organizer.views[0]) and "Relancer les échecs" in labels(organizer.views[0])
+    assert "2/3" in organizer.texts_in("dm")[0] and users[1].name in organizer.texts_in("dm")[0]
+    assert "Relancer les échecs" not in labels(other.views[0])
+
+
+async def test_panel_is_private_and_reserved_to_organizers(cog, bot):
+    users = make_users(2)
+    ctx = await open_panel(cog, users)
+    denied = await open_panel(cog, users, authorized=False)
+
+    assert ctx.texts_in("channel") == ["📬 Réponse envoyée en MP."]
+    assert "pas autorisé" in denied.texts[-1] and not denied.views
+
+
+async def test_panel_button_runs_the_command_in_dm_and_refreshes(cog, bot):
+    users = make_users(3)
+    users[1].failure = discord.Forbidden
+    await full_draw(cog, bot, users)
+    users[1].failure = None
+    ctx = await open_panel(cog, users)
+
+    interaction = await click(ctx, ctx.views[0], "Relancer les échecs")
+
+    assert "1/1" in ctx.texts_in("dm")[-1] and len(users[1].dms) == 1
+    assert len(ctx.texts_in("channel")) == 1  # rien de plus dans le salon que l'accusé d'ouverture
+    assert "3/3" in interaction.texts[-1] and "Relancer les échecs" not in labels(interaction.view)
+
+
+async def test_panel_toggles_off_then_on(cog, bot):
+    ctx = await open_panel(cog, make_users(2))
+
+    off = await click(ctx, ctx.views[0], "Désactiver")
+    assert labels(off.view) == ["Réactiver"] and not cog.store.is_enabled()
+
+    await click(ctx, off.view, "Réactiver")
+    assert cog.store.is_enabled()
+
+
+async def test_draw_modal_leads_to_the_usual_confirmation(cog, bot):
+    users = make_users(3)
+    guild, url = setup_server(bot, users)
+    ctx = FakeCtx(guild, users[0])
+    await cog.santa_group.callback(cog, ctx)
+    modal = sys.modules["cogs.secret_santa"].DrawModal(ctx.views[0])
+    modal.url._value, modal.emoji._value = url, "🎅"
+
+    await modal.on_submit(FakeInteraction(guild, users[0]))
+
+    assert "3 participants" in ctx.texts_in("dm")[-1] and not cog.store.draw_exists(GUILD_ID, YEAR)
+
+
+async def test_answer_in_a_channel_is_refused(cog, bot):
+    users = make_users(2)
+    with pytest.raises(commands.PrivateMessageOnly):
+        await cog.santa_group.callback(cog, FakeCtx(FakeGuild(users), users[0]), 1)
 
 
 # =========================
@@ -890,12 +1008,12 @@ async def test_ask_then_answers_then_pairs_for_organizer_only(cog, bot):
     answers = {}
     for giver, number in ((users[0], 2), (users[1], 3), (users[1], 1)):  # users[1] se corrige
         answer = FakeCtx(None, giver)
-        await cog.santa_answer.callback(cog, answer, number)
+        await cog.santa_group.callback(cog, answer, number)
         answers[giver.id] = answer.texts[-1]
     me = FakeCtx(None, users[2])
-    await cog.santa_answer.callback(cog, me, 3)  # soi-même
+    await cog.santa_group.callback(cog, me, 3)  # soi-même
     out_of_range = FakeCtx(None, users[2])
-    await cog.santa_answer.callback(cog, out_of_range, 9)
+    await cog.santa_group.callback(cog, out_of_range, 9)
 
     assert "Pseudo0" in answers[users[1].id] and "toi" in me.texts[-1] and "invalide" in out_of_range.texts[-1]
 
@@ -912,5 +1030,5 @@ async def test_ask_then_answers_then_pairs_for_organizer_only(cog, bot):
 
 async def test_santa_answer_from_non_participant(cog, bot):
     stranger = FakeCtx(None, FakeUser(77))
-    await cog.santa_answer.callback(cog, stranger, 1)
+    await cog.santa_group.callback(cog, stranger, 1)
     assert "aucun Secret Santa" in stranger.texts[-1]

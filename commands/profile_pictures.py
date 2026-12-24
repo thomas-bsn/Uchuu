@@ -56,11 +56,13 @@ def build_zips(files, max_size):
     return buffers
 
 
-class ProfilePictures(commands.Cog):
+class ProfilePictures(commands.Cog, description="🛠️ Utilitaires"):
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.command(name='download_pp', help='Envoie un .zip avec les PP de tous les membres du serveur.')
+    @commands.command(name='pp', aliases=['download_pp'], help='Envoie un .zip avec les PP de tous les membres du serveur')
+    @commands.guild_only()
+    @commands.is_owner()
     async def download_pp(self, ctx):
         members = [m for m in ctx.guild.members if not m.bot and m.avatar]
         loading = await ctx.send(f"⏳ Récupération des PP de {len(members)} membres en cours...")

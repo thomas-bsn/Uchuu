@@ -1,4 +1,5 @@
-"""Cog « Secret Santa » : `$$secret-santa test | draw | status | retry` (préfixe du bot).
+"""Cog « Secret Santa » : `$$santa` ouvre le panneau à boutons ; chaque bouton existe aussi en
+sous-commande (`$$santa draw`, `retry`...).
 
 Une commande à préfixe n'a pas de réponse éphémère : tout ce qui n'est pas anodin (liste des
 participants, statut, confirmation, résultats) part en MP à celui qui a lancé la commande, le
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -53,6 +55,7 @@ THANKS_MESSAGE = (
 )
 
 CONFIRM_TIMEOUT_SECONDS = 300
+PANEL_TIMEOUT_SECONDS = 1800
 MAX_LISTED = 40  # noms affichés avant « … et N autres » (limite de 2000 caractères par message)
 
 NOT_ORGANIZER = "⛔ Tu n'es pas autorisé à utiliser cette commande."
@@ -69,7 +72,7 @@ def format_names(names: list[str]) -> str:
 
 
 def failure_summary(report: DeliveryReport, prefix: str) -> str:
-    lines = [f"⚠️ **{len(report.failed)}** MP en échec — à relancer avec `{prefix}secret-santa retry` :"]
+    lines = [f"⚠️ **{len(report.failed)}** MP en échec — à relancer avec `{prefix}santa retry` :"]
     lines += [f"• <@{giver_id}> ({name}) : {reason.value}" for giver_id, name, reason in report.failed]
     return "\n".join(lines)
 
@@ -105,7 +108,7 @@ class ConfirmView(discord.ui.View):
             return
         self.used = True
         self.stop()
-        await interaction.response.edit_message(content="⏳ Envoi des MP en cours…", view=None)
+        await interaction.response.edit_message(content="⏳ Envoi en cours…", view=None)
         try:
             text = await self.action()
         except Exception:
@@ -120,7 +123,82 @@ class ConfirmView(discord.ui.View):
         await interaction.response.edit_message(content="Annulé. Rien n'a été envoyé.", view=None)
 
 
-class SecretSanta(commands.Cog):
+@dataclass(frozen=True)
+class PanelContext:
+    """Contexte des commandes lancées par un bouton du panneau : toute réponse part en MP."""
+
+    guild: discord.Guild
+    author: discord.Member
+    channel: discord.abc.Messageable  # salon où le panneau a été demandé (message de remerciement)
+    prefix: str
+
+    async def send(self, content: str, **kwargs) -> None:
+        await self.author.send(content, **kwargs)
+
+
+class PanelView(discord.ui.View):
+    """Boutons du panneau : chacun lance la commande `$$santa ...` correspondante."""
+
+    def __init__(self, cog: SecretSanta, ctx: PanelContext):
+        super().__init__(timeout=PANEL_TIMEOUT_SECONDS)
+        self.cog = cog
+        self.ctx = ctx
+
+    def _button(self, label: str, emoji: str, callback) -> None:
+        button = discord.ui.Button(label=label, emoji=emoji)
+        button.callback = callback
+        self.add_item(button)
+
+    def add(self, label: str, emoji: str, command: commands.Command) -> None:
+        self._button(label, emoji, lambda interaction: self.run(interaction, command))
+
+    def add_modal(self, label: str, emoji: str, modal: type[discord.ui.Modal]) -> None:
+        self._button(label, emoji, lambda interaction: interaction.response.send_modal(modal(self)))
+
+    async def run(self, interaction: discord.Interaction, command: commands.Command, *args) -> None:
+        await interaction.response.defer()
+        try:
+            await command(self.ctx, *args)
+        except Exception:
+            logger.exception("secret santa : échec inattendu depuis le panneau")
+            await self.ctx.send("❌ Erreur inattendue, voir les logs du bot.")
+        text, view = await self.cog.panel(self.ctx)
+        await interaction.edit_original_response(content=text, view=view)
+        self.stop()
+
+
+class DrawModal(discord.ui.Modal, title="Tirage"):
+    url = discord.ui.TextInput(label="Lien du message d'inscription")
+    emoji = discord.ui.TextInput(label="Emoji d'inscription", default="🎅")
+
+    def __init__(self, panel: PanelView):
+        super().__init__()
+        self.panel = panel
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await self.panel.run(interaction, self.panel.cog.draw, self.url.value, self.emoji.value.strip())
+
+
+class RemindModal(discord.ui.Modal, title="Rappel"):
+    days = discord.ui.TextInput(label="Jours avant l'échange", placeholder="13", max_length=3)
+
+    def __init__(self, panel: PanelView):
+        super().__init__()
+        self.panel = panel
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        if not self.days.value.strip().isdecimal():
+            await interaction.response.send_message("❌ Il faut un nombre de jours, par exemple 13.")
+            return
+        await self.panel.run(interaction, self.panel.cog.remind, int(self.days.value))
+
+
+def can_use_santa(ctx) -> bool:
+    """Organisateurs partout ; les participants en MP, pour répondre à `ask`."""
+    return ctx.guild is None or ctx.author.id in ORGANIZER_IDS
+
+
+class SecretSanta(commands.Cog, description="🎅 Secret Santa"):
     def __init__(self, bot, settings: ShamelessSettings):
         self.bot = bot
         self.store = SecretSantaStore(settings.db_path)
@@ -152,7 +230,7 @@ class SecretSanta(commands.Cog):
             if not created:
                 return (
                     f"⛔ Un tirage {year} existe déjà sur ce serveur : aucun nouveau tirage. "
-                    f"Utilise `{p}secret-santa status`, ou `{p}secret-santa retry` pour les MP en échec."
+                    f"Utilise `{p}santa status`, ou `{p}santa retry` pour les MP en échec."
                 )
             report = await deliver_pending(self.store, self.bot.fetch_user, guild_id, year)
         return delivery_summary(report, len(participants), p)
@@ -167,7 +245,7 @@ class SecretSanta(commands.Cog):
             await ctx.send(NOT_ORGANIZER)
             return False
         if not await asyncio.to_thread(self.store.is_enabled):
-            await ctx.send(f"⛔ Secret Santa désactivé. `{ctx.prefix}secret-santa on` pour le réactiver.")
+            await ctx.send(f"⛔ Secret Santa désactivé. `{ctx.prefix}santa on` pour le réactiver.")
             return False
         return True
 
@@ -195,7 +273,8 @@ class SecretSanta(commands.Cog):
         except discord.HTTPException:
             await ctx.send(DM_CLOSED_FOR_ORGANIZER)
             return False
-        await ctx.send("📬 Réponse envoyée en MP.")
+        if not isinstance(ctx, PanelContext):  # le panneau est déjà en MP
+            await ctx.send("📬 Réponse envoyée en MP.")
         return True
 
     # =========================
@@ -203,24 +282,69 @@ class SecretSanta(commands.Cog):
     # =========================
 
     @commands.group(
-        name="secret-santa",
+        name="santa",
+        aliases=["secret-santa"],
         invoke_without_command=True,
-        help="Secret Santa : test, draw, status, retry, info, remind, thanks, ask, on, off",
+        help="Secret Santa : panneau de gestion (organisateurs) ; en MP, `santa <numéro>` pour dire à qui tu as offert",
+        usage="[numéro]",
     )
-    @commands.guild_only()
-    async def secret_santa(self, ctx):
-        p = ctx.prefix
-        await ctx.send(
-            f"Sous-commandes : `{p}secret-santa test|draw|status|retry|info|remind|thanks|ask|on|off`. Détails : `{p}helps secret-santa`."
-        )
+    @commands.check(can_use_santa)
+    async def santa_group(self, ctx, number: int = None):
+        if number is not None:
+            if ctx.guild is not None:  # la réponse révélerait le binôme à tout le salon
+                raise commands.PrivateMessageOnly()
+            await self._save_answer(ctx, number)
+        elif ctx.guild is None:
+            await ctx.send(f"En MP : `{ctx.prefix}santa <numéro>`. Le panneau s'ouvre depuis le serveur.")
+        elif not self._is_admin(ctx):
+            await ctx.send(NOT_ORGANIZER)
+        else:
+            text, view = await self.panel(PanelContext(ctx.guild, ctx.author, ctx.channel, ctx.prefix))
+            await self._private(ctx, text, view=view)
 
-    @secret_santa.command(
+    async def panel(self, ctx: PanelContext) -> tuple[str, PanelView]:
+        """État du Secret Santa et boutons utiles à ce moment-là."""
+        view = PanelView(self, ctx)
+        if not await asyncio.to_thread(self.store.is_enabled):
+            view.add("Réactiver", "🔓", self.on)
+            return "🔒 **Secret Santa** désactivé.", view
+
+        current_year = datetime.now().year
+        latest = await asyncio.to_thread(self.store.latest_draw, ctx.guild.id)
+        text = f"🎅 **Secret Santa {current_year}** : pas encore de tirage."
+        if latest is None or latest[0] != current_year:
+            view.add_modal("Tirage", "🎁", DrawModal)
+        view.add("Tester les MP", "✉️", self.test)
+        if latest is not None:
+            year, organizer_id = latest
+            sent, waiting = await asyncio.to_thread(self.store.progress, ctx.guild.id, year)
+            answers = await asyncio.to_thread(self.store.reveals, ctx.guild.id, year)
+            total = sent + len(waiting)
+            state = (
+                f"🎅 **Secret Santa {year}**, organisé par <@{organizer_id}>\n"
+                f"MP de tirage : **{sent}/{total}** · Réponses « qui avait qui » : **{len(answers)}/{total}**"
+            )
+            if waiting:
+                state += f"\n⚠️ MP en échec : {format_names([name for _, name in waiting])}"
+                if ctx.author.id == organizer_id:
+                    view.add("Relancer les échecs", "🔁", self.retry)
+            text = state if year == current_year else f"{text}\n\n{state}"
+            if await asyncio.to_thread(self.store.info_pending, ctx.guild.id, year):
+                view.add("Envoyer les infos", "ℹ️", self.info)
+            view.add_modal("Rappel", "🔔", RemindModal)
+            view.add("Demander qui avait qui", "❓", self.ask)
+            view.add("Voir qui avait qui", "👀", self.santa_pairs)
+            view.add("Remercier @everyone", "❤️", self.thanks)
+        view.add("Désactiver", "🔒", self.off)
+        return text, view
+
+    @santa_group.command(
         name="test",
         help="Envoie un MP de test (aucun tirage, aucun état modifié)",
         usage="[user]",
         extras={
             "params": "user (optionnel) : utilisateur à contacter, toi par défaut",
-            "examples": ["secret-santa test", "secret-santa test @Alice"],
+            "examples": ["santa test", "santa test @Alice"],
             "permission": "Organisateur autorisé",
         },
     )
@@ -240,13 +364,13 @@ class SecretSanta(commands.Cog):
             text += "\nLes MP sont fermés : Paramètres de confidentialité du serveur → « Autoriser les messages privés »."
         await ctx.send(text)
 
-    @secret_santa.command(
+    @santa_group.command(
         name="draw",
         help="Prépare le tirage depuis les réactions d'un message (confirmation requise)",
         usage="<message_url> <emoji>",
         extras={
             "params": "message_url (requis) : lien du message d'inscription ; emoji (requis) : emoji d'inscription",
-            "examples": ["secret-santa draw https://discord.com/channels/123/456/789 🎅"],
+            "examples": ["santa draw https://discord.com/channels/123/456/789 🎅"],
             "permission": "Organisateur autorisé ; le bot doit voir le salon et lire l'historique du message",
         },
     )
@@ -257,7 +381,7 @@ class SecretSanta(commands.Cog):
         year = datetime.now().year
         p = ctx.prefix
         if await asyncio.to_thread(self.store.draw_exists, guild.id, year):
-            await ctx.send(f"⛔ Un tirage {year} existe déjà sur ce serveur. Voir `{p}secret-santa status`.")
+            await ctx.send(f"⛔ Un tirage {year} existe déjà sur ce serveur. Voir `{p}santa status`.")
             return
 
         parsed = parse_message_url(message_url)
@@ -290,8 +414,8 @@ class SecretSanta(commands.Cog):
             "Personne, toi compris, ne verra les attributions. Confirmer ?"
         )
         error = (
-            f"❌ Erreur inattendue pendant le tirage. Vérifie `{p}secret-santa status` : "
-            f"si le tirage est enregistré, utilise `{p}secret-santa retry` (jamais de nouveau tirage)."
+            f"❌ Erreur inattendue pendant le tirage. Vérifie `{p}santa status` : "
+            f"si le tirage est enregistré, utilise `{p}santa retry` (jamais de nouveau tirage)."
         )
         view = ConfirmView(
             ctx.author.id,
@@ -326,10 +450,10 @@ class SecretSanta(commands.Cog):
             logger.exception("secret santa : lecture du message impossible")
             return None, "❌ Erreur Discord en lisant le message, réessaie dans un instant."
 
-    @secret_santa.command(
+    @santa_group.command(
         name="status",
         help="État du Secret Santa (sans les attributions)",
-        extras={"examples": ["secret-santa status"], "permission": "Organisateur autorisé"},
+        extras={"examples": ["santa status"], "permission": "Organisateur autorisé"},
     )
     async def status(self, ctx):
         if not await self._allowed(ctx):
@@ -338,8 +462,8 @@ class SecretSanta(commands.Cog):
         latest = await asyncio.to_thread(self.store.latest_draw, ctx.guild.id)
         if latest is None:
             await ctx.send(
-                f"Aucun tirage pour ce serveur. Teste les MP avec `{p}secret-santa test`, "
-                f"puis lance `{p}secret-santa draw`."
+                f"Aucun tirage pour ce serveur. Teste les MP avec `{p}santa test`, "
+                f"puis lance `{p}santa draw`."
             )
             return
         year, organizer_id = latest
@@ -347,14 +471,14 @@ class SecretSanta(commands.Cog):
         text = f"🎁 **Secret Santa {year}** — tirage effectué, organisé par <@{organizer_id}>.\n"
         text += f"MP envoyés : **{sent}/{sent + len(waiting)}**."
         if waiting:
-            text += f"\nMP en attente (à relancer avec `{p}secret-santa retry`) :\n"
+            text += f"\nMP en attente (à relancer avec `{p}santa retry`) :\n"
             text += "\n".join(f"• <@{giver_id}> ({name})" for giver_id, name in waiting)
         await self._private(ctx, text)
 
-    @secret_santa.command(
+    @santa_group.command(
         name="retry",
         help="Renvoie uniquement les MP en échec (sans nouveau tirage)",
-        extras={"examples": ["secret-santa retry"], "permission": "Organisateur du tirage uniquement"},
+        extras={"examples": ["santa retry"], "permission": "Organisateur du tirage uniquement"},
     )
     async def retry(self, ctx):
         if not await self._allowed(ctx):
@@ -368,19 +492,26 @@ class SecretSanta(commands.Cog):
         if ctx.author.id != organizer_id:
             await ctx.send(NOT_THE_ORGANIZER)
             return
-        async with self._lock(guild_id):
-            _, waiting = await asyncio.to_thread(self.store.progress, guild_id, year)
-            if not waiting:
-                await ctx.send("✅ Tous les MP ont déjà été envoyés.")
-                return
-            report = await deliver_pending(self.store, self.bot.fetch_user, guild_id, year)
-        await self._private(ctx, delivery_summary(report, len(waiting), ctx.prefix))
+        report = await self.resend_failed(guild_id, year)
+        total = report.sent + len(report.failed)
+        if not total:
+            await ctx.send("✅ Tous les MP ont déjà été envoyés.")
+            return
+        await self._private(ctx, delivery_summary(report, total, ctx.prefix))
 
-    @secret_santa.command(
+    def is_sending(self, guild_id: int) -> bool:
+        return self._lock(guild_id).locked()
+
+    async def resend_failed(self, guild_id: int, year: int) -> DeliveryReport:
+        """Renvoie les MP en attente, un seul envoi à la fois par serveur (commande et page /admin)."""
+        async with self._lock(guild_id):
+            return await deliver_pending(self.store, self.bot.fetch_user, guild_id, year)
+
+    @santa_group.command(
         name="info",
         help="Envoie à tous les participants les infos (budget libre, livraison, vocal du dimanche 20 décembre) ; confirmation requise",
         extras={
-            "examples": ["secret-santa info"],
+            "examples": ["santa info"],
             "permission": "Organisateur autorisé ; un tirage doit avoir eu lieu",
         },
     )
@@ -405,7 +536,7 @@ class SecretSanta(commands.Cog):
                 return f"✅ Message envoyé à **{report.sent}** participant(s)."
             return (
                 f"📬 **{report.sent}** envoyé(s).\n"
-                f"⚠️ **{len(report.failed)}** MP en échec — relance `{ctx.prefix}secret-santa info` "
+                f"⚠️ **{len(report.failed)}** MP en échec — relance `{ctx.prefix}santa info` "
                 "(seuls ceux qui ne l'ont pas reçu sont recontactés) :\n"
                 + "\n".join(f"• <@{g}> ({n}) : {r.value}" for g, n, r in report.failed)
             )
@@ -414,13 +545,13 @@ class SecretSanta(commands.Cog):
                            "❌ Erreur inattendue pendant l'envoi. Relance la commande : personne ne reçoit le message deux fois.")
         await self._private(ctx, f"Aperçu du message envoyé à **{len(pending)}** participant(s) :\n\n{info_text(year)}", view=view)
 
-    @secret_santa.command(
+    @santa_group.command(
         name="remind",
         help="Envoie un MP de rappel « dans N jours » à tous les participants ; confirmation requise",
         usage="<jours>",
         extras={
             "params": "jours (requis) : nombre de jours avant l'échange des cadeaux",
-            "examples": ["secret-santa remind 13"],
+            "examples": ["santa remind 13"],
             "permission": "Organisateur autorisé ; un tirage doit avoir eu lieu",
         },
     )
@@ -455,24 +586,31 @@ class SecretSanta(commands.Cog):
             view=view,
         )
 
-    @secret_santa.command(
+    @santa_group.command(
         name="thanks",
-        help="Poste un message de remerciement avec @everyone dans le salon courant",
+        help="Poste un message de remerciement avec @everyone dans le salon courant ; confirmation requise",
         extras={
-            "examples": ["secret-santa thanks"],
+            "examples": ["santa thanks"],
             "permission": "Organisateur autorisé ; le bot doit pouvoir mentionner @everyone dans le salon",
         },
     )
     async def thanks(self, ctx):
         if not await self._allowed(ctx):
             return
-        await ctx.send(THANKS_MESSAGE, allowed_mentions=discord.AllowedMentions(everyone=True))
 
-    @secret_santa.command(
+        async def post() -> str:
+            await ctx.channel.send(THANKS_MESSAGE, allowed_mentions=discord.AllowedMentions(everyone=True))
+            return "✅ Message posté."
+
+        view = ConfirmView(ctx.author.id, post, "Poster avec @everyone",
+                           "❌ Envoi impossible : vérifie que le bot peut écrire dans ce salon.")
+        await self._private(ctx, f"Message à poster dans {ctx.channel.mention} :\n\n{THANKS_MESSAGE}", view=view)
+
+    @santa_group.command(
         name="ask",
         help="Après l'échange : demande en MP à chaque participant qui il avait (réponse `santa <numéro>` en MP)",
         extras={
-            "examples": ["secret-santa ask"],
+            "examples": ["santa ask"],
             "permission": "Organisateur autorisé ; un tirage doit avoir eu lieu",
         },
     )
@@ -500,9 +638,7 @@ class SecretSanta(commands.Cog):
                            "❌ Erreur inattendue pendant l'envoi : une partie des questions a pu partir.")
         await self._private(ctx, f"Aperçu du message envoyé à **{len(participants)}** participant(s) :\n\n{content}", view=view)
 
-    @commands.command(name="santa", help="En MP : indique au bot à qui tu as offert ton cadeau du Secret Santa", usage="<numéro>")
-    @commands.dm_only()
-    async def santa_answer(self, ctx, number: int):
+    async def _save_answer(self, ctx, number: int) -> None:
         found = await asyncio.to_thread(self.store.latest_participation, ctx.author.id)
         if found is None:
             await ctx.send("Tu ne fais partie d'aucun Secret Santa.")
@@ -519,7 +655,7 @@ class SecretSanta(commands.Cog):
         await asyncio.to_thread(self.store.save_reveal, guild_id, year, ctx.author.id, recipient_id)
         await ctx.send(f"✅ Noté : tu avais **{recipient_name}**. Merci ! 🎁")
 
-    @commands.command(name="santa-pairs", help="En MP, organisateurs uniquement : qui avait qui au dernier Secret Santa")
+    @commands.command(name="santa-pairs", hidden=True, help="En MP, organisateurs uniquement : qui avait qui au dernier Secret Santa")
     @commands.dm_only()
     async def santa_pairs(self, ctx):
         if ctx.author.id not in ORGANIZER_IDS:
@@ -540,22 +676,22 @@ class SecretSanta(commands.Cog):
             lines.append(f"Pas encore répondu : {format_names(missing)}")
         await ctx.send("\n".join(lines))
 
-    @secret_santa.command(
+    @santa_group.command(
         name="off",
         help="Désactive toutes les commandes Secret Santa (réversible avec `on`)",
-        extras={"examples": ["secret-santa off"], "permission": "Organisateur autorisé"},
+        extras={"examples": ["santa off"], "permission": "Organisateur autorisé"},
     )
     async def off(self, ctx):
         if not self._is_admin(ctx):
             await ctx.send(NOT_ORGANIZER)
             return
         await asyncio.to_thread(self.store.set_enabled, False)
-        await ctx.send(f"🔒 Secret Santa désactivé. `{ctx.prefix}secret-santa on` pour le réactiver.")
+        await ctx.send(f"🔒 Secret Santa désactivé. `{ctx.prefix}santa on` pour le réactiver.")
 
-    @secret_santa.command(
+    @santa_group.command(
         name="on",
         help="Réactive les commandes Secret Santa",
-        extras={"examples": ["secret-santa on"], "permission": "Organisateur autorisé"},
+        extras={"examples": ["santa on"], "permission": "Organisateur autorisé"},
     )
     async def on(self, ctx):
         if not self._is_admin(ctx):
@@ -563,18 +699,6 @@ class SecretSanta(commands.Cog):
             return
         await asyncio.to_thread(self.store.set_enabled, True)
         await ctx.send("🔓 Secret Santa réactivé.")
-
-    async def cog_command_error(self, ctx, error):
-        if isinstance(error, commands.MissingRequiredArgument):
-            await ctx.send(f"❌ Argument manquant : `{error.param.name}`. Voir `{ctx.prefix}helps secret-santa`.")
-        elif isinstance(error, (commands.BadArgument, commands.UserInputError)):
-            await ctx.send(f"❌ Argument invalide. Voir `{ctx.prefix}helps secret-santa`.")
-        elif isinstance(error, commands.PrivateMessageOnly):
-            await ctx.send("❌ Commande à utiliser en MP avec le bot.")
-        elif isinstance(error, commands.NoPrivateMessage):
-            await ctx.send("❌ Commande utilisable uniquement sur un serveur.")
-        else:
-            raise error
 
 
 async def setup(bot):
