@@ -1,12 +1,12 @@
 """Page d'administration `/admin`, pour le propriétaire du bot. Désactivée sans WEB_PASSWORD."""
 import asyncio
 import hmac
+import time
 from pathlib import Path
 
 import discord
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
 
 from controllers.shameless_controller import require_bot_ready, run_on_bot_loop
@@ -14,42 +14,91 @@ from services.journal import journal
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; img-src https://cdn.discordapp.com; frame-ancestors 'none'",
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' https://cdn.discordapp.com; frame-ancestors 'none'",
     "Cache-Control": "no-store",
 }
 TIMEOUT_SECONDS = 15
 
-basic = HTTPBasic(auto_error=False)
+COOKIE = "uchuu_session"
+SESSION_SECONDS = 30 * 24 * 3600
+# La page de connexion en a besoin avant d'avoir un cookie ; le reste est privé
+PUBLIC_FILES = {"style.css", "login.js", "dela.woff2", "zen-400.woff2", "zen-700.woff2"}
+PRIVATE_FILES = {"app.js", "logo.png"}
 
 
-def require_admin(request: Request, credentials: HTTPBasicCredentials | None = Depends(basic)):
-    expected = request.app.state.settings.internal_api.web_password
-    if not expected:
+def sign(password: str, expires: int) -> str:
+    """Session sans état : changer WEB_PASSWORD déconnecte tout le monde."""
+    return f"{expires}.{hmac.new(password.encode(), str(expires).encode(), 'sha256').hexdigest()}"
+
+
+def is_logged_in(request: Request) -> bool:
+    cookie = request.cookies.get(COOKIE, "")
+    expires = cookie.partition(".")[0]
+    if not (expires.isascii() and expires.isdigit()) or int(expires) < time.time():
+        return False
+    password = request.app.state.settings.internal_api.web_password
+    return hmac.compare_digest(cookie.encode(), sign(password, int(expires)).encode())
+
+
+def require_enabled(request: Request):
+    if not request.app.state.settings.internal_api.web_password:
         raise HTTPException(status_code=404)
-    if credentials is None or not hmac.compare_digest(credentials.password.encode(), expected.encode()):
-        raise HTTPException(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Uchuu"'})
-    # Le navigateur renvoie le mot de passe tout seul : un autre site ne peut pas poser cet en-tête (CSRF)
+
+
+def require_same_site(request: Request):
+    # Un autre site ne peut pas poser cet en-tête (CSRF)
     if request.method != "GET" and request.headers.get("x-uchuu") != "1":
         raise HTTPException(status_code=403)
 
 
-router = APIRouter(prefix="/admin", dependencies=[Depends(require_admin)], include_in_schema=False)
-api = APIRouter(prefix="/api", dependencies=[Depends(require_bot_ready)])
+def require_login(request: Request):
+    if not is_logged_in(request):
+        raise HTTPException(status_code=401)
+
+
+router = APIRouter(
+    prefix="/admin", dependencies=[Depends(require_enabled), Depends(require_same_site)], include_in_schema=False
+)
+api = APIRouter(prefix="/api", dependencies=[Depends(require_login), Depends(require_bot_ready)])
+
+
+def web_file(name: str, status_code: int = 200) -> FileResponse:
+    return FileResponse(WEB_DIR / name, status_code=status_code, headers=SECURITY_HEADERS)
 
 
 @router.get("")
-def page():
-    return FileResponse(WEB_DIR / "index.html", headers=SECURITY_HEADERS)
+def page(request: Request):
+    return web_file("index.html") if is_logged_in(request) else web_file("login.html", 401)
 
 
-@router.get("/app.js")
-def script():
-    return FileResponse(WEB_DIR / "app.js", headers=SECURITY_HEADERS)
+class Login(BaseModel):
+    password: str = Field(max_length=200)
 
 
-@router.get("/style.css")
-def style():
-    return FileResponse(WEB_DIR / "style.css", headers=SECURITY_HEADERS)
+@router.post("/login", status_code=204)
+async def login(request: Request, body: Login, response: Response):
+    password = request.app.state.settings.internal_api.web_password
+    if not hmac.compare_digest(body.password.encode(), password.encode()):
+        await asyncio.sleep(1)
+        raise HTTPException(status_code=401, detail="Mot de passe incorrect.")
+    response.set_cookie(
+        COOKIE, sign(password, int(time.time()) + SESSION_SECONDS), max_age=SESSION_SECONDS, path="/admin",
+        httponly=True, samesite="strict", secure=request.url.scheme == "https",
+    )
+
+
+@router.post("/logout", status_code=204)
+def logout(response: Response):
+    response.delete_cookie(COOKIE, path="/admin")
+
+
+@router.get("/{name}")
+def static_file(request: Request, name: str):
+    if name not in PUBLIC_FILES | PRIVATE_FILES:
+        raise HTTPException(status_code=404)
+    if name in PRIVATE_FILES:
+        require_login(request)
+    return web_file(name)
 
 
 class Toggle(BaseModel):
@@ -72,6 +121,19 @@ async def on_bot(request: Request, coro):
         raise HTTPException(status_code=504, detail="Discord ne répond pas, réessaie.")
 
 
+def avatar_url(bot, user_id: int) -> str | None:
+    user = bot.get_user(user_id)
+    return user.display_avatar.with_size(64).url if user else None
+
+
+def list_commands(bot) -> list[dict]:
+    commands = [c for c in bot.walk_commands() if not c.hidden]
+    return [
+        {"name": c.qualified_name, "usage": c.usage or c.signature, "help": c.help or ""}
+        for c in sorted(commands, key=lambda c: c.qualified_name)
+    ]
+
+
 async def read_state(bot, settings) -> dict:
     troll, santa = bot.get_cog("Troll"), bot.get_cog("SecretSanta")
     shameless = settings.shameless
@@ -85,7 +147,7 @@ async def read_state(bot, settings) -> dict:
         guilds.append({
             "id": str(guild.id),
             "name": guild.name,
-            "icon": guild.icon.with_size(64).url if guild.icon else None,
+            "icon": guild.icon.with_size(128).url if guild.icon else None,
             "members": guild.member_count,
             "joined_at": guild.me.joined_at.timestamp() if guild.me and guild.me.joined_at else None,
             "shameless": guild.id == shameless.guild_id,
@@ -94,18 +156,20 @@ async def read_state(bot, settings) -> dict:
     return {
         "bot": {"name": str(bot.user) if bot.user else None, "online": bot.is_ready()},
         "prefix": bot.command_prefix,
+        "commands": list_commands(bot),
         "guilds": guilds,
         "troll": {
             "enabled": troll.enabled,
-            "targets": [{"id": str(user_id), "name": name} for user_id, name in troll.targets.items()],
+            "targets": [{"id": str(user_id), "name": name, "avatar": avatar_url(bot, user_id)}
+                        for user_id, name in troll.targets.items()],
         },
         "santa": {"enabled": await asyncio.to_thread(santa.store.is_enabled)},
         # Réglés par les variables SHAMELESS_* : affichés, pas modifiables ici
         "shameless": [
-            {"name": "Annonces et récaps", "active": bool(shameless.announce_channel_id)},
-            {"name": "Votes MVP / DOFD", "active": bool(shameless.vote_channel_id)},
-            {"name": "Pronostics", "active": bool(shameless.pronostics_channel_id)},
-            {"name": "Clips", "active": bool(shameless.clips_channel_id)},
+            {"name": "Annonces et récaps", "setting": "SHAMELESS_ANNOUNCE_CHANNEL_ID", "active": bool(shameless.announce_channel_id)},
+            {"name": "Votes MVP / DOFD", "setting": "SHAMELESS_VOTE_CHANNEL_ID", "active": bool(shameless.vote_channel_id)},
+            {"name": "Pronostics", "setting": "SHAMELESS_PRONOSTICS_CHANNEL_ID", "active": bool(shameless.pronostics_channel_id)},
+            {"name": "Clips", "setting": "SHAMELESS_CLIPS_CHANNEL_ID", "active": bool(shameless.clips_channel_id)},
         ],
         "journal": list(journal.entries)[::-1],
     }

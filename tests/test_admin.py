@@ -1,6 +1,7 @@
 """Page /admin : accès, CSRF, réglages appliqués au bot en marche et conservés."""
 import asyncio
 import logging
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ import httpx
 import pytest
 
 from bot_settings import BotSettings, SettingsError
+from controllers.admin_controller import sign
 from internal_api import create_internal_api
 from main import MyBot
 from services.journal import JournalHandler
@@ -60,23 +62,46 @@ def make_client(bot, settings, **kw):
 
 @pytest.fixture
 async def admin(bot, web_settings):
-    async with make_client(bot, web_settings, auth=("moi", PASSWORD), headers={"X-Uchuu": "1"}) as client:
+    async with make_client(bot, web_settings, headers={"X-Uchuu": "1"}) as client:
+        assert (await client.post("/admin/login", json={"password": PASSWORD})).status_code == 204
         yield client
 
 
-async def test_access_needs_the_password_and_is_off_without_one(bot, bot_settings, web_settings):
-    async with make_client(bot, web_settings) as client:
-        for path in ("/admin", "/admin/app.js", "/admin/api/state"):
-            assert (await client.get(path)).status_code == 401
-            assert (await client.get(path, auth=("moi", "faux"))).status_code == 401
-    async with make_client(bot, bot_settings) as client:
-        assert (await client.get("/admin", auth=("moi", ""))).status_code == 404
+async def test_access_needs_the_password_and_is_off_without_one(bot, bot_settings, web_settings, monkeypatch):
+    monkeypatch.setattr("controllers.admin_controller.asyncio.sleep", no_sleep)
+    async with make_client(bot, web_settings, headers={"X-Uchuu": "1"}) as client:
+        page = await client.get("/admin")
+        assert page.status_code == 401 and "app.js" not in page.text  # page de connexion
+        assert (await client.get("/admin/style.css")).status_code == 200
+        assert (await client.post("/admin/login", json={"password": "faux"})).status_code == 401
+        for path in ("app.js", "logo.png", "api/state"):
+            assert (await client.get(f"/admin/{path}")).status_code == 401
+        assert (await client.get("/admin/index.html")).status_code == 404
+    async with make_client(bot, bot_settings, headers={"X-Uchuu": "1"}) as client:
+        assert (await client.get("/admin")).status_code == 404
+        assert (await client.post("/admin/login", json={"password": ""})).status_code == 404
 
 
-async def test_writes_without_the_custom_header_are_refused(bot, web_settings):
+async def no_sleep(_seconds):
+    pass
+
+
+async def test_forged_expired_or_closed_sessions_are_refused(bot, web_settings):
+    now = int(time.time())
+    for cookie in ("", "x", f"{now + 99}.", sign("autre", now + 99), sign(PASSWORD, now - 1)):
+        async with make_client(bot, web_settings, cookies={"uchuu_session": cookie}) as client:
+            assert (await client.get("/admin/api/state")).status_code == 401, cookie
+
+
+async def test_logout_ends_the_session(admin):
+    await admin.post("/admin/logout")
+    assert (await admin.get("/admin/api/state")).status_code == 401
+
+
+async def test_writes_without_the_custom_header_are_refused(admin, bot):
     guild = bot.guilds[0]
-    async with make_client(bot, web_settings, auth=("moi", PASSWORD)) as client:
-        assert (await client.delete(f"/admin/api/guilds/{guild.id}")).status_code == 403
+    del admin.headers["X-Uchuu"]
+    assert (await admin.delete(f"/admin/api/guilds/{guild.id}")).status_code == 403
     assert not guild.left
 
 
@@ -87,6 +112,8 @@ async def test_page_and_state(admin, bot):
     assert "default-src 'self'" in page.headers["content-security-policy"]
     assert state["guilds"][0]["id"] == str(2**60 + 1)  # texte : JavaScript arrondirait le nombre
     assert state["prefix"] == "$$" and state["santa"]["enabled"]
+    names = [c["name"] for c in state["commands"]]
+    assert "troll add" in names and "santa-pairs" not in names
 
 
 async def test_prefix_changes_live_and_survives_a_restart(admin, bot, web_settings):

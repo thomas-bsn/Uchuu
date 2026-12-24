@@ -32,7 +32,7 @@ IDs Discord (clic droit > *Copier l'identifiant*, mode développeur activé).
 
 ## Page d'administration
 
-`https://<hôte public du bot>/admin` : serveurs (et bouton pour les quitter), modules, préfixe, targets, dernières lignes de log. Le navigateur demande un identifiant (n'importe lequel) et le mot de passe `WEB_PASSWORD`. À n'ouvrir qu'en HTTPS. Le journal est en mémoire et repart de zéro à chaque redémarrage.
+`https://<hôte public du bot>/admin` : serveurs (et bouton pour les quitter), modules, préfixe, targets, dernières lignes de log. Connexion avec `WEB_PASSWORD`, valable 30 jours ; changer le mot de passe déconnecte partout. À n'ouvrir qu'en HTTPS. Le journal est en mémoire et repart de zéro à chaque redémarrage.
 
 ## Shameless
 

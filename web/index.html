@@ -4,47 +4,86 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Uchuu</title>
+  <link rel="icon" href="/admin/logo.png">
   <link rel="stylesheet" href="/admin/style.css">
   <script src="/admin/app.js" defer></script>
 </head>
-<body>
-  <header>
-    <h1>Uchuu</h1>
-    <p id="status">Chargement…</p>
+<body data-view="univers">
+  <header class="bar">
+    <a class="brand" href="#univers">Uchuu</a>
+    <nav aria-label="Pages">
+      <a href="#univers">Univers</a>
+      <a href="#modules">Modules</a>
+      <a href="#commandes">Commandes</a>
+      <a href="#journal">Journal</a>
+    </nav>
+    <button type="button" id="logout" class="quiet">Se déconnecter</button>
   </header>
-  <p id="error" role="alert" hidden></p>
+  <p id="notice" role="status" hidden></p>
+
   <main>
-    <section class="wide">
-      <h2>Serveurs</h2>
-      <ul id="guilds"></ul>
+    <section id="page-univers" class="view">
+      <div class="intro">
+        <h1 id="headline">Chargement…</h1>
+        <p id="health"></p>
+        <div id="guild" aria-live="polite"></div>
+      </div>
+      <div class="sky">
+        <img id="sun" src="/admin/logo.png" alt="">
+        <ul id="planets" aria-label="Serveurs, du plus ancien au plus récent"></ul>
+      </div>
     </section>
-    <section>
-      <h2>Modules</h2>
-      <label class="row"><span>Mode troll</span><input type="checkbox" role="switch" id="troll"></label>
-      <label class="row"><span>Secret Santa</span><input type="checkbox" role="switch" id="santa"></label>
-      <h3>Shameless</h3>
-      <ul id="shameless"></ul>
-      <p class="note">Shameless se règle avec les variables SHAMELESS_* du déploiement.</p>
-      <h3>Préfixe des commandes</h3>
+
+    <section id="page-modules" class="view page">
+      <h1>Modules</h1>
+      <div class="split">
+        <div>
+          <label class="module">
+            <span><strong>Secret Santa</strong>Tirage au sort, envoi des MP et relances.</span>
+            <input type="checkbox" role="switch" data-toggle="santa">
+          </label>
+          <h2>Shameless</h2>
+          <ul id="shameless"></ul>
+        </div>
+        <div class="troll">
+          <label class="module">
+            <span><strong>Mode troll</strong>Le bot répond n'importe quoi aux targets.</span>
+            <input type="checkbox" role="switch" data-toggle="troll">
+          </label>
+          <ul id="targets"></ul>
+          <form id="target-form">
+            <label>ID Discord<input id="target-id" required inputmode="numeric" pattern="\d{15,20}" title="Un ID Discord : 15 à 20 chiffres" autocomplete="off"></label>
+            <label>Surnom<input id="target-name" maxlength="40" placeholder="Son pseudo par défaut" autocomplete="off"></label>
+            <button class="primary">Ajouter la target</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <section id="page-commandes" class="view page">
+      <h1>Commandes</h1>
       <form id="prefix-form">
-        <input id="prefix" aria-label="Préfixe des commandes" required maxlength="5" pattern="[^\s`]+" autocomplete="off">
-        <button>Enregistrer</button>
+        <label for="prefix">Préfixe</label>
+        <input id="prefix" required maxlength="5" pattern="[^\s`]+" title="1 à 5 caractères, sans espace" autocomplete="off" spellcheck="false">
+        <button class="primary">Enregistrer le préfixe</button>
       </form>
+      <dl id="commands"></dl>
     </section>
-    <section>
-      <h2>Targets</h2>
-      <ul id="targets"></ul>
-      <form id="target-form">
-        <input id="target-id" aria-label="ID Discord" placeholder="ID Discord" required inputmode="numeric" pattern="\d{15,20}" autocomplete="off">
-        <input id="target-name" aria-label="Nom (optionnel)" placeholder="Nom (optionnel)" maxlength="40" autocomplete="off">
-        <button>Ajouter</button>
-      </form>
-    </section>
-    <section class="wide">
-      <h2>Journal</h2>
-      <label class="row"><span>Seulement les problèmes</span><input type="checkbox" role="switch" id="problems"></label>
-      <ol id="journal"></ol>
+
+    <section id="page-journal" class="view page">
+      <h1>Journal</h1>
+      <label class="filter"><input type="checkbox" id="problems"> Seulement les alertes et les erreurs</label>
+      <div id="entries"></div>
     </section>
   </main>
+
+  <dialog id="leave" aria-labelledby="leave-title">
+    <form method="dialog">
+      <h2 id="leave-title"></h2>
+      <p id="leave-text"></p>
+      <button value="cancel" class="quiet">Rester</button>
+      <button value="leave" class="danger">Quitter le serveur</button>
+    </form>
+  </dialog>
 </body>
 </html>
