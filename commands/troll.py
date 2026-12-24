@@ -23,6 +23,24 @@ class Troll(commands.Cog, description="😈 Troll"):
         self.enabled = store.troll_enabled()
         self.targets = store.targets()
 
+    # Partagé par les commandes `troll` et la page /admin
+
+    async def set_enabled(self, enabled: bool) -> None:
+        await asyncio.to_thread(self.store.set_troll_enabled, enabled)
+        self.enabled = enabled
+
+    async def add_target(self, user, name: str | None = None) -> bool:
+        if user.bot:  # le bot se répondrait à lui-même sans fin
+            return False
+        await asyncio.to_thread(self.store.add_target, user.id, (name or user.name).lower())
+        self.targets = await asyncio.to_thread(self.store.targets)
+        return True
+
+    async def remove_target(self, user_id: int) -> bool:
+        removed = await asyncio.to_thread(self.store.remove_target, user_id)
+        self.targets = await asyncio.to_thread(self.store.targets)
+        return removed
+
     async def lgbt(self, message):
         emojis = ["🏳️‍🌈", "🌈", "💜", "❤️‍🔥", "❤️‍🩹", "🌟", "🦄", "🐾", "🎉", "🎊", "🎈", "🎁", "🎶", "🍻", "🍷", "🍔", "🍟", "🍕", "🌺", "🌸", "🌼", "🌻", "🌹"]
         for emoji in emojis:
@@ -80,16 +98,13 @@ class Troll(commands.Cog, description="😈 Troll"):
     @troll.command(name='on', help='Active le mode troll (reste actif après un redémarrage)')
     @commands.is_owner()
     async def on(self, ctx):
-        await self._set_enabled(ctx, True)
+        await self.set_enabled(True)
+        await self.show(ctx)
 
     @troll.command(name='off', help='Désactive le mode troll')
     @commands.is_owner()
     async def off(self, ctx):
-        await self._set_enabled(ctx, False)
-
-    async def _set_enabled(self, ctx, enabled: bool):
-        await asyncio.to_thread(self.store.set_troll_enabled, enabled)
-        self.enabled = enabled
+        await self.set_enabled(False)
         await self.show(ctx)
 
     @troll.command(name='list', help="Affiche l'état du mode troll et les targets")
@@ -104,23 +119,20 @@ class Troll(commands.Cog, description="😈 Troll"):
                            'examples': ['troll add @Alice']})
     @commands.is_owner()
     async def add(self, ctx, user: discord.User, name: str = None):
-        if user.bot:  # le bot se répondrait à lui-même sans fin
+        if not await self.add_target(user, name):
             await ctx.send("❌ Un bot ne peut pas être une target.")
             return
-        await asyncio.to_thread(self.store.add_target, user.id, (name or user.name).lower())
-        self.targets = await asyncio.to_thread(self.store.targets)
         await self.show(ctx)
 
     @troll.command(name='remove', help='Retire une target', usage='<membre>')
     @commands.is_owner()
     async def remove(self, ctx, user: discord.User):
-        if not await asyncio.to_thread(self.store.remove_target, user.id):
+        if not await self.remove_target(user.id):
             await ctx.send("Cette personne n'est pas une target.")
             return
-        self.targets = await asyncio.to_thread(self.store.targets)
         await self.show(ctx)
 
 
 async def setup(bot):
-    await bot.add_cog(Troll(bot, BotStore(bot.settings.shameless.db_path)))
+    await bot.add_cog(Troll(bot, bot.store))
     print("Extension Troll chargée avec succès.")

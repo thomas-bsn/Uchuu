@@ -9,7 +9,7 @@ Si une variable requise manque ou si une valeur n'a pas le bon type, le bot refu
 | Variable | Requis | Défaut | Rôle |
 | --- | --- | --- | --- |
 | `DISCORD_TOKEN` | oui | | Token du bot. |
-| `BOT_PREFIX` | | `$$` | Préfixe des commandes. |
+| `BOT_PREFIX` | | `$$` | Préfixe des commandes, tant qu'aucun autre n'a été choisi sur `/admin`. |
 | `BOT_STATUS` | | `Online` | Statut affiché. |
 
 ## Salons
@@ -27,7 +27,12 @@ IDs Discord (clic droit > *Copier l'identifiant*, mode développeur activé).
 | `INTERNAL_API_KEY` | oui | | Valeur attendue dans `X-Internal-Key` (route match history). Générez-la (`openssl rand -hex 32`). |
 | `INTERNAL_API_HOST` | | `127.0.0.1` | Interface d'écoute (`0.0.0.0` en Docker). |
 | `INTERNAL_API_PORT` | | `9000` | Port d'écoute. |
+| `WEB_PASSWORD` | | | Mot de passe de la page `/admin`, 16 caractères minimum (`openssl rand -hex 32`). Vide : page désactivée. |
 | `FORWARDED_ALLOW_IPS` | | | Lu directement par uvicorn : IPs du reverse proxy autorisées à poser `X-Forwarded-*`. |
+
+## Page d'administration
+
+`https://<hôte public du bot>/admin` : serveurs (et bouton pour les quitter), modules, préfixe, targets, dernières lignes de log. Le navigateur demande un identifiant (n'importe lequel) et le mot de passe `WEB_PASSWORD`. À n'ouvrir qu'en HTTPS. Le journal est en mémoire et repart de zéro à chaque redémarrage.
 
 ## Shameless
 

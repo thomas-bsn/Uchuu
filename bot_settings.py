@@ -48,6 +48,7 @@ class InternalApiSettings:
     key: str
     host: str = "127.0.0.1"
     port: int = 9000
+    web_password: str | None = None  # page /admin ; vide = désactivée
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,7 @@ class BotSettings:
                 key=env.required_str("INTERNAL_API_KEY"),
                 host=env.str("INTERNAL_API_HOST", InternalApiSettings.host),
                 port=env.int("INTERNAL_API_PORT", InternalApiSettings.port),
+                web_password=env.optional_str("WEB_PASSWORD"),
             ),
             shameless=ShamelessSettings(
                 webhook_secret=env.optional_str("SHAMELESS_WEBHOOK_SECRET"),
@@ -107,6 +109,9 @@ class BotSettings:
                 clips_max_bytes=env.int("SHAMELESS_CLIPS_MAX_BYTES", ShamelessSettings.clips_max_bytes),
             ),
         )
+        # La page est exposée sur Internet : pas de mot de passe devinable
+        if settings.internal_api.web_password and len(settings.internal_api.web_password) < 16:
+            env.invalid("WEB_PASSWORD")
         env.raise_if_errors()
         return settings
 
@@ -165,6 +170,9 @@ class _EnvReader:
 
     def float(self, name: str, default: float) -> float:
         return self._convert(name, float, default)
+
+    def invalid(self, name: str) -> None:
+        self._invalid.append(name)
 
     def raise_if_errors(self) -> None:
         if self._missing or self._invalid:

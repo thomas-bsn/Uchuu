@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Uchuu</title>
+  <link rel="stylesheet" href="/admin/style.css">
+  <script src="/admin/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Uchuu</h1>
+    <p id="status">Chargement…</p>
+  </header>
+  <p id="error" role="alert" hidden></p>
+  <main>
+    <section class="wide">
+      <h2>Serveurs</h2>
+      <ul id="guilds"></ul>
+    </section>
+    <section>
+      <h2>Modules</h2>
+      <label class="row"><span>Mode troll</span><input type="checkbox" role="switch" id="troll"></label>
+      <label class="row"><span>Secret Santa</span><input type="checkbox" role="switch" id="santa"></label>
+      <h3>Shameless</h3>
+      <ul id="shameless"></ul>
+      <p class="note">Shameless se règle avec les variables SHAMELESS_* du déploiement.</p>
+      <h3>Préfixe des commandes</h3>
+      <form id="prefix-form">
+        <input id="prefix" aria-label="Préfixe des commandes" required maxlength="5" pattern="[^\s`]+" autocomplete="off">
+        <button>Enregistrer</button>
+      </form>
+    </section>
+    <section>
+      <h2>Targets</h2>
+      <ul id="targets"></ul>
+      <form id="target-form">
+        <input id="target-id" aria-label="ID Discord" placeholder="ID Discord" required inputmode="numeric" pattern="\d{15,20}" autocomplete="off">
+        <input id="target-name" aria-label="Nom (optionnel)" placeholder="Nom (optionnel)" maxlength="40" autocomplete="off">
+        <button>Ajouter</button>
+      </form>
+    </section>
+    <section class="wide">
+      <h2>Journal</h2>
+      <label class="row"><span>Seulement les problèmes</span><input type="checkbox" role="switch" id="problems"></label>
+      <ol id="journal"></ol>
+    </section>
+  </main>
+</body>
+</html>

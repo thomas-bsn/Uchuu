@@ -1,4 +1,4 @@
-"""Réglages du bot modifiables sans redéployer : mode troll et targets (même SQLite que le reste)."""
+"""Réglages du bot modifiables sans redéployer : préfixe, mode troll et targets (même SQLite que le reste)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -34,18 +34,30 @@ class BotStore(SqliteStore):
                 )
             conn.execute("COMMIT")
 
-    def troll_enabled(self) -> bool:
+    def _get(self, key: str) -> str | None:
         with self._conn() as conn:
-            row = conn.execute("SELECT value FROM bot_settings WHERE key = 'troll_enabled'").fetchone()
-        return row is not None and row[0] == "1"
+            row = conn.execute("SELECT value FROM bot_settings WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
 
-    def set_troll_enabled(self, enabled: bool) -> None:
+    def _set(self, key: str, value: str) -> None:
         with self._conn() as conn:
             conn.execute(
-                "INSERT INTO bot_settings VALUES ('troll_enabled', ?)"
-                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                ("1" if enabled else "0",),
+                "INSERT INTO bot_settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
             )
+
+    def prefix(self) -> str | None:
+        """Préfixe choisi depuis /admin ; None = celui de BOT_PREFIX."""
+        return self._get("prefix")
+
+    def set_prefix(self, prefix: str) -> None:
+        self._set("prefix", prefix)
+
+    def troll_enabled(self) -> bool:
+        return self._get("troll_enabled") == "1"
+
+    def set_troll_enabled(self, enabled: bool) -> None:
+        self._set("troll_enabled", "1" if enabled else "0")
 
     def targets(self) -> dict[int, str]:
         with self._conn() as conn:

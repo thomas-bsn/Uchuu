@@ -11,6 +11,8 @@ from dotenv import load_dotenv
 
 from bot_settings import BotSettings, SettingsError
 from internal_api import create_internal_api
+from services.bot_store import BotStore
+from services.journal import journal
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +35,15 @@ class MyBot(commands.Bot):
     """Porte la config unique : chaque `setup(bot)` d'extension la passe à son cog."""
 
     def __init__(self, settings: BotSettings):
-        super().__init__(command_prefix=settings.discord.prefix, intents=discord.Intents.all())
+        self.store = BotStore(settings.shameless.db_path)
+        super().__init__(command_prefix=self.store.prefix() or settings.discord.prefix, intents=discord.Intents.all())
         self.settings = settings
+
+    async def set_prefix(self, prefix: str) -> None:
+        """Change le préfixe tout de suite et pour les prochains démarrages."""
+        await asyncio.to_thread(self.store.set_prefix, prefix)
+        self.command_prefix = prefix
+        logger.info("préfixe des commandes : %s", prefix)
 
     async def setup_hook(self):
         # Ici on est dans le bon contexte async, donc OK
@@ -42,6 +51,10 @@ class MyBot(commands.Bot):
 
         for ext in EXTENSIONS:
             await self.load_extension(ext)
+
+    async def on_command_completion(self, ctx):
+        # Jamais les arguments : `santa <numéro>` y révélerait un binôme
+        logger.info("%s a utilisé %s (%s)", ctx.author, ctx.command.qualified_name, ctx.guild or "MP")
 
     async def on_command_error(self, ctx, error):
         """Réponse commune à toutes les commandes ; une erreur inattendue part dans les logs."""
@@ -86,9 +99,16 @@ def main():
     except SettingsError as error:
         sys.exit(str(error))
 
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=[logging.StreamHandler(), journal],
+    )
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # une ligne par requête sinon
+
     bot = MyBot(settings)
     threading.Thread(target=run_internal_api, args=(bot, settings), daemon=True).start()
-    bot.run(settings.discord.token)
+    bot.run(settings.discord.token, log_handler=None)  # logs déjà configurés ci-dessus
 
 
 if __name__ == "__main__":
