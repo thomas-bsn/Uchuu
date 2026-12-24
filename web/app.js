@@ -4,6 +4,7 @@ const VIEWS = ["accueil", "modules", "commandes", "journal", "reglages", "serveu
 const DAYS = 14;
 const LEVELS = { INFO: "", WARNING: "Alerte", ERROR: "Erreur", CRITICAL: "Erreur" };
 const GROUPS = { santa: "Secret Santa", troll: "Troll" };
+const GROUP_ICONS = { "Secret Santa": "gift", Troll: "laugh" };
 let state = null;
 let noticeTimer;
 
@@ -12,6 +13,24 @@ function el(tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props);
   node.append(...children);
   return node;
+}
+
+// Les icônes sont les <symbol> en tête de index.html
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#i-${name}`);
+  svg.setAttribute("aria-hidden", "true");
+  svg.append(use);
+  return svg;
+}
+
+// Les graphiques s'animent à l'arrivée sur une page, pas à chaque actualisation
+let entranceTimer;
+function playEntrance() {
+  clearTimeout(entranceTimer);
+  document.body.classList.add("enter");
+  entranceTimer = setTimeout(() => document.body.classList.remove("enter"), 1200);
 }
 
 function notify(message, bad = false) {
@@ -37,7 +56,9 @@ async function call(method, path, body) {
 
 async function refresh() {
   try {
+    const first = !state;
     state = await call("GET", "/api/state");
+    if (first) playEntrance();
     if ($("notice").className === "bad") $("notice").hidden = true;
     render();
   } catch (error) {
@@ -73,10 +94,12 @@ function fact(name, value) {
   return el("div", {}, el("dt", { textContent: name }), el("dd", { textContent: value }));
 }
 
+// Couleur stable par serveur, tirée des derniers chiffres de son ID
+const tint = (guild) => TINTS[Number(guild.id.slice(-4)) % TINTS.length];
+
 function guildIcon(guild) {
   const icon = el("span", { className: "icon", ariaHidden: "true" }, picture(guild.icon, guild.name));
-  // Couleur stable par serveur, tirée des derniers chiffres de son ID
-  if (!guild.icon) icon.style.background = TINTS[Number(guild.id.slice(-4)) % TINTS.length];
+  if (!guild.icon) icon.style.background = tint(guild);
   return icon;
 }
 
@@ -99,6 +122,7 @@ function santaMeter({ year, sent, total }) {
 }
 
 function askToLeave(guild, button) {
+  $("leave-icon").replaceChildren(guildIcon(guild));
   $("leave-title").textContent = `Quitter ${guild.name} ?`;
   $("leave-text").textContent = "Uchuu ne pourra revenir que si quelqu'un le réinvite."
     + (guild.shameless ? " C'est le serveur Shameless : annonces, votes et clips s'arrêteront." : "");
@@ -119,6 +143,7 @@ function renderHome() {
     : todo.length ? `${todo.length} chose${todo.length > 1 ? "s" : ""} à regarder` : "Tout fonctionne";
   $("todo").replaceChildren(...todo);
   $("todo").hidden = !todo.length;
+  $("all-good").hidden = !online || todo.length > 0;
   state.guilds.sort((a, b) => b.members - a.members);
   for (const id of ["guilds", "side-guilds"]) { // l'une sur mobile, l'autre sur ordinateur
     $(id).replaceChildren(...state.guilds.map(guildLink));
@@ -178,6 +203,7 @@ function renderUsage() {
 
   $("chart").replaceChildren(total ? el("div", { className: "bars" }, ...days.map((day, i) => {
     const bar = el("span", { className: "bar" });
+    bar.style.setProperty("--i", i);
     bar.style.height = `${(day.count / most) * 100}%`;
     const label = `${day.date.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })} : ${day.count}`;
     const column = el("div", { className: "column", tabIndex: 0, role: "img", ariaLabel: label },
@@ -202,16 +228,26 @@ function renderUsage() {
 
 const openGuild = () => state?.guilds.find((g) => location.hash === `#serveur/${g.id}`);
 
+function renderGuildHead(guild) {
+  // Reconstruit seulement si quelque chose change : la bannière clignoterait à chaque actualisation
+  const key = JSON.stringify([guild.id, guild.name, guild.icon, guild.members]);
+  if ($("guild-head").dataset.key === key) return;
+  $("guild-head").dataset.key = key;
+  const leave = el("button", { type: "button", className: "btn danger", textContent: "Quitter ce serveur" });
+  leave.addEventListener("click", () => askToLeave(guild, leave));
+  const joined = guild.joined_at && new Date(guild.joined_at * 1000).toLocaleDateString("fr-FR", { dateStyle: "long" });
+  const banner = guild.icon ? el("img", { className: "banner", src: guild.icon, alt: "" }) : el("div", { className: "banner" });
+  if (!guild.icon) banner.style.background = tint(guild);
+  $("guild-head").replaceChildren(banner, el("div", { className: "title" }, guildIcon(guild),
+    el("div", { className: "grow" }, el("h1", { textContent: guild.name }),
+      el("p", { className: "muted", textContent: members(guild.members) + (joined ? `, Uchuu y est depuis le ${joined}` : "") })), leave));
+}
+
 async function renderGuild() {
   if (document.body.dataset.view !== "serveur" || !state) return;
   const guild = openGuild();
   if (!guild) { location.hash = "accueil"; return; }
-  const leave = el("button", { type: "button", className: "btn danger", textContent: "Quitter ce serveur" });
-  leave.addEventListener("click", () => askToLeave(guild, leave));
-  const joined = guild.joined_at && new Date(guild.joined_at * 1000).toLocaleDateString("fr-FR", { dateStyle: "long" });
-  $("guild-head").replaceChildren(el("div", { className: "title" }, guildIcon(guild),
-    el("div", { className: "grow" }, el("h1", { textContent: guild.name }),
-      el("p", { className: "muted", textContent: members(guild.members) + (joined ? `, Uchuu y est depuis le ${joined}` : "") })), leave));
+  renderGuildHead(guild);
 
   let details;
   try {
@@ -244,7 +280,7 @@ function renderSanta(guild, santa) {
   card.hidden = !guild.santa;
   if (!guild.santa) return;
   const missing = santa.participants.filter((p) => !p.sent);
-  const nodes = [el("h2", { textContent: `Secret Santa ${guild.santa.year}` }), santaMeter(guild.santa)];
+  const nodes = [el("h2", {}, icon("gift"), `Secret Santa ${guild.santa.year}`), santaMeter(guild.santa)];
   if (missing.length) {
     const retry = el("button", { type: "button", className: "btn", disabled: santa.sending,
       textContent: santa.sending ? "Envoi en cours…" : `Relancer ${missing.length > 1 ? `les ${missing.length} MP` : "le MP"} en échec` });
@@ -292,7 +328,7 @@ function renderCommands() {
   const help = (text) => text.split("`").map((part, i) => (i % 2 ? el("code", { textContent: part }) : part));
   const groups = Map.groupBy(state.commands, (c) => GROUPS[c.name.split(" ")[0]] ?? "Général");
   $("commands").replaceChildren(...[...groups].map(([title, commands]) => el("section", { className: "card" },
-    el("h2", { textContent: title }),
+    el("h2", {}, icon(GROUP_ICONS[title] ?? "terminal"), title),
     el("dl", {}, ...commands.map((command) => el("div", {},
       el("dt", {}, el("code", { textContent: prefix + command.name }), el("span", { textContent: command.usage ? ` ${command.usage}` : "" })),
       el("dd", {}, ...help(command.help))))))));
@@ -331,6 +367,7 @@ function route() {
   markCurrent();
   scrollTo(0, 0);
   renderGuild();
+  playEntrance();
 }
 
 document.querySelectorAll("[data-toggle]").forEach((input) => input.addEventListener("change", () => {
