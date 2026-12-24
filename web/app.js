@@ -1,11 +1,9 @@
 const $ = (id) => document.getElementById(id);
 const REFRESH_MS = 15000;
-const VIEWS = ["univers", "modules", "commandes", "journal"];
-const PLANETS = ["#ff8f6b", "#7fe0c3", "#ff9ec4", "#c9b6ff", "#ffc145"];
-const LEVELS = { INFO: "", WARNING: "Alerte", ERROR: "Erreur", CRITICAL: "Erreur" };
+const VIEWS = ["accueil", "modules", "commandes", "journal"];
+const LEVELS = { INFO: "Info", WARNING: "Alerte", ERROR: "Erreur", CRITICAL: "Erreur" };
+const GROUPS = { santa: "Secret Santa", troll: "Troll" };
 let state = null;
-let selected = null;
-let drawn = "";
 let noticeTimer;
 
 // Toujours du texte, jamais du HTML : noms, pseudos et logs viennent de l'extérieur
@@ -42,7 +40,8 @@ async function refresh() {
     if ($("notice").className === "bad") $("notice").hidden = true;
     render();
   } catch (error) {
-    if (!state) $("headline").textContent = "Uchuu ne répond pas";
+    $("status").className = "offline";
+    $("status").textContent = "Injoignable";
     notify(error.message, true);
   }
 }
@@ -62,65 +61,34 @@ async function act(control, done, method, path, body) {
   return !failure;
 }
 
-const plural = (n, word) => `${n} ${word}${n > 1 ? "s" : ""}`;
 const picture = (url, name) => (url ? el("img", { src: url, alt: "" }) : name[0].toUpperCase());
 
-/* Univers : les plus anciens serveurs près du soleil, taille selon les membres */
+/* Accueil */
 
-function drawPlanets() {
-  const key = JSON.stringify(state.guilds.map((g) => [g.id, g.name, g.icon, g.members]));
-  if (key === drawn) return; // sinon les orbites repartiraient de zéro à chaque rafraîchissement
-  drawn = key;
-  const rings = Math.min(state.guilds.length, 4);
-  const most = Math.max(...state.guilds.map((g) => g.members), 1);
-  const perRing = Math.ceil(state.guilds.length / rings);
-  const nodes = [];
-  state.guilds.forEach((guild, i) => {
-    const ring = Math.floor(i / perRing);
-    const radius = rings === 1 ? 33 : 23 + (ring * 17) / (rings - 1);
-    if (i % perRing === 0) {
-      const orbit = el("li", { className: "orbit", ariaHidden: "true" });
-      orbit.style.setProperty("--radius", radius);
-      nodes.push(orbit);
-    }
-    const button = el("button", { type: "button" }, picture(guild.icon, guild.name));
-    button.setAttribute("aria-label", `${guild.name}, ${plural(guild.members, "membre")}`);
-    button.dataset.guild = guild.id;
-    button.addEventListener("click", () => { selected = guild.id; renderGuild(); });
-    const planet = el("li", { className: "planet" }, button, el("span", { textContent: guild.name, ariaHidden: "true" }));
-    const start = ring * 137 + ((i % perRing) * 360) / perRing - 60;
-    planet.style.setProperty("--radius", radius);
-    planet.style.setProperty("--start", `${start}deg`);
-    planet.style.setProperty("--year", `${160 + ring * 80}s`);
-    planet.style.setProperty("--size", `${Math.round(44 + 36 * Math.sqrt(guild.members / most))}px`);
-    planet.style.setProperty("--planet", PLANETS[i % PLANETS.length]);
-    nodes.push(planet);
-  });
-  $("planets").replaceChildren(...nodes);
+function fact(name, value) {
+  return el("div", {}, el("dt", { textContent: name }), el("dd", { textContent: value }));
 }
 
-function renderGuild() {
-  const index = Math.max(state.guilds.findIndex((g) => g.id === selected), 0);
-  const guild = state.guilds[index];
-  document.querySelectorAll("[data-guild]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.guild === guild?.id));
-  if (!guild) return $("guild").replaceChildren();
-  selected = guild.id;
-  $("guild").style.setProperty("--planet", PLANETS[index % PLANETS.length]);
-  const since = guild.joined_at && new Date(guild.joined_at * 1000).toLocaleDateString("fr-FR", { dateStyle: "long" });
-  const nodes = [el("h2", { textContent: guild.name }),
-    el("p", { textContent: plural(guild.members, "membre") + (since ? `, Uchuu y est depuis le ${since}.` : ".") })];
+function guildCard(guild) {
+  const leave = el("button", { type: "button", className: "btn danger", textContent: "Quitter", ariaLabel: `Quitter ${guild.name}` });
+  leave.addEventListener("click", () => askToLeave(guild, leave));
+  const facts = el("dl", { className: "facts" }, fact("Membres", guild.members.toLocaleString("fr-FR")));
+  if (guild.joined_at) facts.append(fact("Présent depuis", new Date(guild.joined_at * 1000).toLocaleDateString("fr-FR", { dateStyle: "medium" })));
+  const card = el("li", { className: "card guild" },
+    el("div", { className: "card-head" }, el("span", { className: "icon", ariaHidden: "true" }, picture(guild.icon, guild.name)),
+      el("h3", { textContent: guild.name })), facts);
   if (guild.shameless) {
     const active = state.shameless.filter((m) => m.active).map((m) => m.name);
-    nodes.push(el("p", { textContent: active.length ? `Shameless y gère : ${active.join(", ")}.` : "Serveur Shameless, aucun module configuré." }));
+    facts.append(fact("Shameless", active.join(", ") || "Aucun module configuré"));
   }
   if (guild.santa) {
     const { year, sent, total } = guild.santa;
-    nodes.push(el("p", { textContent: `Secret Santa ${year} : ${sent} MP envoyés sur ${total}.` }),
-      el("progress", { value: sent, max: total, ariaLabel: `MP du Secret Santa ${year}` }));
+    card.append(el("div", { className: "meter" },
+      el("div", {}, `Secret Santa ${year}`, el("span", { textContent: `${sent} MP envoyés sur ${total}` })),
+      el("progress", { value: sent, max: total, ariaLabel: `MP du Secret Santa ${year}` })));
   }
-  const leave = el("button", { type: "button", className: "quiet", textContent: "Quitter ce serveur" });
-  leave.addEventListener("click", () => askToLeave(guild, leave));
-  $("guild").replaceChildren(...nodes, leave);
+  card.append(el("div", { className: "card-foot" }, leave));
+  return card;
 }
 
 function askToLeave(guild, button) {
@@ -134,18 +102,26 @@ function askToLeave(guild, button) {
   $("leave").showModal();
 }
 
-function renderUniverse() {
-  state.guilds.sort((a, b) => (a.joined_at ?? 0) - (b.joined_at ?? 0));
-  const count = state.guilds.length;
-  $("sun").classList.toggle("off", !state.bot.online);
-  $("headline").textContent = !state.bot.online ? "Uchuu est hors ligne"
-    : count ? `Uchuu veille sur ${plural(count, "serveur")}` : "Uchuu n'est encore sur aucun serveur";
+function renderHome() {
+  $("status").className = state.bot.online ? "online" : "offline";
+  $("status").textContent = state.bot.online ? "En ligne" : "Hors ligne";
   const errors = state.journal.filter((e) => e.level === "ERROR" || e.level === "CRITICAL").length;
-  $("health").replaceChildren(errors
-    ? el("a", { href: "#journal", textContent: `Voir ${errors > 1 ? `les ${errors} erreurs récentes` : "l'erreur récente"}` })
-    : "Aucune erreur récente.");
-  drawPlanets();
-  renderGuild();
+  $("stat-guilds").textContent = state.guilds.length;
+  $("stat-members").textContent = state.guilds.reduce((sum, g) => sum + g.members, 0).toLocaleString("fr-FR");
+  $("stat-targets").textContent = state.troll.targets.length;
+  $("stat-errors").textContent = errors;
+  $("stat-errors").classList.toggle("bad", errors > 0);
+  state.guilds.sort((a, b) => b.members - a.members);
+  $("guilds").replaceChildren(...state.guilds.map(guildCard));
+  if (!state.guilds.length) $("guilds").append(el("li", { className: "empty", textContent: "Uchuu n'est sur aucun serveur. Invite-le depuis le portail développeur Discord." }));
+  $("recent").replaceChildren(...state.journal.slice(0, 5).map((e) => logLine(e)));
+}
+
+function logLine(entry) {
+  return el("li", {},
+    el("time", { textContent: new Date(entry.at * 1000).toLocaleTimeString("fr-FR") }),
+    el("span", { className: `level ${entry.level}`, textContent: LEVELS[entry.level] ?? entry.level }),
+    el("span", { textContent: entry.text }));
 }
 
 /* Autres pages */
@@ -153,13 +129,12 @@ function renderUniverse() {
 function renderModules() {
   document.querySelectorAll("[data-toggle]").forEach((input) => { input.checked = state[input.dataset.toggle].enabled; });
   $("shameless").replaceChildren(...state.shameless.map((module) => el("li", {},
-    el("div", {}, module.name, module.active ? "" : el("small", { textContent: `Pour l'activer : ${module.setting}` })),
-    module.active ? el("b", { textContent: "Actif" }) : "Éteint")));
+    el("div", {}, module.name, module.active ? "" : el("small", {}, "Renseigne ", el("code", { textContent: module.setting }), " pour l'activer")),
+    el("span", { className: module.active ? "badge on" : "badge", textContent: module.active ? "Actif" : "Éteint" }))));
   $("targets").replaceChildren(...state.troll.targets.map((target) => {
-    const remove = el("button", { type: "button", className: "quiet", textContent: "Retirer", ariaLabel: `Retirer ${target.name}` });
+    const remove = el("button", { type: "button", className: "btn", textContent: "Retirer", ariaLabel: `Retirer ${target.name}` });
     remove.addEventListener("click", () => act(remove, `${target.name} n'est plus une target.`, "DELETE", `/api/targets/${target.id}`));
-    const avatar = target.avatar ? el("img", { src: target.avatar, alt: "", className: "avatar" })
-      : el("span", { className: "avatar", ariaHidden: "true", textContent: target.name[0].toUpperCase() });
+    const avatar = el("span", { className: "icon", ariaHidden: "true" }, picture(target.avatar, target.name));
     return el("li", {}, avatar, el("div", {}, target.name, el("small", { textContent: target.id })), remove);
   }));
   if (!state.troll.targets.length) $("targets").append(el("li", { textContent: "Aucune target. Ajoute quelqu'un avec son ID Discord." }));
@@ -173,33 +148,32 @@ function renderCommands() {
 function renderCommandList(prefix) {
   // Le texte d'aide met les commandes entre `accents graves`
   const help = (text) => text.split("`").map((part, i) => (i % 2 ? el("code", { textContent: part }) : part));
-  $("commands").replaceChildren(...state.commands.map((command) => el("div", {},
-    el("dt", {}, prefix + command.name, el("span", { textContent: command.usage ? ` ${command.usage}` : "" })),
-    el("dd", {}, ...help(command.help)))));
+  const groups = Map.groupBy(state.commands, (c) => GROUPS[c.name.split(" ")[0]] ?? "Général");
+  $("commands").replaceChildren(...[...groups].map(([title, commands]) => el("section", { className: "card" },
+    el("h2", { textContent: title }),
+    el("dl", {}, ...commands.map((command) => el("div", {},
+      el("dt", {}, el("code", { textContent: prefix + command.name }), el("span", { textContent: command.usage ? ` ${command.usage}` : "" })),
+      el("dd", {}, ...help(command.help))))))));
 }
 
 function renderJournal() {
   const entries = state.journal.filter((e) => !$("problems").checked || e.level !== "INFO");
   const days = Map.groupBy(entries, (e) => new Date(e.at * 1000).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }));
-  $("entries").replaceChildren(...[...days].flatMap(([day, lines]) => [
+  $("entries").replaceChildren(...[...days].map(([day, lines]) => el("section", { className: "card" },
     el("h2", { textContent: day[0].toUpperCase() + day.slice(1) }),
-    el("ul", {}, ...lines.map((e) => el("li", {},
-      el("time", { textContent: new Date(e.at * 1000).toLocaleTimeString("fr-FR") }),
-      el("span", { className: e.level, textContent: LEVELS[e.level] ?? e.level }),
-      el("span", { textContent: e.text })))),
-  ]));
+    el("ul", { className: "log" }, ...lines.map(logLine)))));
   if (!entries.length) $("entries").append(el("p", { className: "empty", textContent: "Rien à signaler depuis le dernier démarrage du bot." }));
 }
 
 function render() {
-  renderUniverse();
+  renderHome();
   renderModules();
   renderCommands();
   renderJournal();
 }
 
 function route() {
-  const view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "univers";
+  const view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "accueil";
   document.body.dataset.view = view;
   document.querySelectorAll("nav a").forEach((link) => {
     if (link.hash === `#${view}`) link.setAttribute("aria-current", "page");

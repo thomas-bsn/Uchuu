@@ -22,8 +22,8 @@ TIMEOUT_SECONDS = 15
 COOKIE = "uchuu_session"
 SESSION_SECONDS = 30 * 24 * 3600
 # La page de connexion en a besoin avant d'avoir un cookie ; le reste est privé
-PUBLIC_FILES = {"style.css", "login.js", "dela.woff2", "zen-400.woff2", "zen-700.woff2"}
-PRIVATE_FILES = {"app.js", "logo.png"}
+PUBLIC_FILES = {"style.css", "login.js", "logo.png"}
+PRIVATE_FILES = {"app.js"}
 
 
 def sign(password: str, expires: int) -> str:

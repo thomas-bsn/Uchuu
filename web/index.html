@@ -8,81 +8,97 @@
   <link rel="stylesheet" href="/admin/style.css">
   <script src="/admin/app.js" defer></script>
 </head>
-<body data-view="univers">
-  <header class="bar">
-    <a class="brand" href="#univers">Uchuu</a>
+<body class="app" data-view="accueil">
+  <aside>
+    <div class="brand">
+      <img src="/admin/logo.png" alt="" width="40" height="40">
+      <div><strong>Uchuu</strong><span id="status">Connexion…</span></div>
+    </div>
     <nav aria-label="Pages">
-      <a href="#univers">Univers</a>
-      <a href="#modules">Modules</a>
-      <a href="#commandes">Commandes</a>
-      <a href="#journal">Journal</a>
+      <a href="#accueil"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>Accueil</a>
+      <a href="#modules"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Modules</a>
+      <a href="#commandes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7l5 5-5 5M12 18h7"/></svg>Commandes</a>
+      <a href="#journal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>Journal</a>
     </nav>
-    <button type="button" id="logout" class="quiet">Se déconnecter</button>
-  </header>
-  <p id="notice" role="status" hidden></p>
+    <button type="button" id="logout" class="btn">Se déconnecter</button>
+  </aside>
 
   <main>
-    <section id="page-univers" class="view">
-      <div class="intro">
-        <h1 id="headline">Chargement…</h1>
-        <p id="health"></p>
-        <div id="guild" aria-live="polite"></div>
-      </div>
-      <div class="sky">
-        <img id="sun" src="/admin/logo.png" alt="">
-        <ul id="planets" aria-label="Serveurs, du plus ancien au plus récent"></ul>
-      </div>
+    <section id="page-accueil" class="view">
+      <h1>Accueil</h1>
+      <dl class="stats">
+        <div class="card"><dd id="stat-guilds">–</dd><dt>Serveurs</dt></div>
+        <div class="card"><dd id="stat-members">–</dd><dt>Membres au total</dt></div>
+        <div class="card"><dd id="stat-targets">–</dd><dt>Targets</dt></div>
+        <div class="card"><dd id="stat-errors">–</dd><dt>Erreurs récentes</dt></div>
+      </dl>
+      <h2>Serveurs</h2>
+      <ul id="guilds"></ul>
+      <section class="card">
+        <div class="title"><h2>Activité récente</h2><a href="#journal">Tout le journal</a></div>
+        <ul id="recent" class="log"></ul>
+      </section>
     </section>
 
-    <section id="page-modules" class="view page">
+    <section id="page-modules" class="view">
       <h1>Modules</h1>
       <div class="split">
-        <div>
-          <label class="module">
-            <span><strong>Secret Santa</strong>Tirage au sort, envoi des MP et relances.</span>
-            <input type="checkbox" role="switch" data-toggle="santa">
-          </label>
-          <h2>Shameless</h2>
-          <ul id="shameless"></ul>
+        <div class="stack">
+          <section class="card">
+            <label class="module">
+              <span><strong>Secret Santa</strong>Tirage au sort, envoi des MP et relances.</span>
+              <input type="checkbox" role="switch" data-toggle="santa">
+            </label>
+          </section>
+          <section class="card">
+            <h2>Shameless</h2>
+            <p class="muted">Réglé par les variables du déploiement sur Forgeyard.</p>
+            <ul id="shameless" class="rows"></ul>
+          </section>
         </div>
-        <div class="troll">
+        <section class="card">
           <label class="module">
             <span><strong>Mode troll</strong>Le bot répond n'importe quoi aux targets.</span>
             <input type="checkbox" role="switch" data-toggle="troll">
           </label>
-          <ul id="targets"></ul>
+          <ul id="targets" class="rows"></ul>
           <form id="target-form">
             <label>ID Discord<input id="target-id" required inputmode="numeric" pattern="\d{15,20}" title="Un ID Discord : 15 à 20 chiffres" autocomplete="off"></label>
-            <label>Surnom<input id="target-name" maxlength="40" placeholder="Son pseudo par défaut" autocomplete="off"></label>
-            <button class="primary">Ajouter la target</button>
+            <label>Surnom<input id="target-name" maxlength="40" placeholder="Pseudo par défaut" autocomplete="off"></label>
+            <button class="btn primary">Ajouter la target</button>
           </form>
-        </div>
+        </section>
       </div>
     </section>
 
-    <section id="page-commandes" class="view page">
+    <section id="page-commandes" class="view">
       <h1>Commandes</h1>
-      <form id="prefix-form">
-        <label for="prefix">Préfixe</label>
+      <form id="prefix-form" class="card">
+        <label for="prefix"><strong>Préfixe</strong>À taper devant chaque commande, sur tous les serveurs.</label>
         <input id="prefix" required maxlength="5" pattern="[^\s`]+" title="1 à 5 caractères, sans espace" autocomplete="off" spellcheck="false">
-        <button class="primary">Enregistrer le préfixe</button>
+        <button class="btn primary">Enregistrer</button>
       </form>
-      <dl id="commands"></dl>
+      <div id="commands" class="stack"></div>
     </section>
 
-    <section id="page-journal" class="view page">
-      <h1>Journal</h1>
-      <label class="filter"><input type="checkbox" id="problems"> Seulement les alertes et les erreurs</label>
-      <div id="entries"></div>
+    <section id="page-journal" class="view">
+      <div class="title">
+        <h1>Journal</h1>
+        <label class="filter">Alertes et erreurs seulement<input type="checkbox" role="switch" id="problems"></label>
+      </div>
+      <div id="entries" class="stack"></div>
     </section>
   </main>
 
+  <p id="notice" role="status" hidden></p>
   <dialog id="leave" aria-labelledby="leave-title">
     <form method="dialog">
       <h2 id="leave-title"></h2>
-      <p id="leave-text"></p>
-      <button value="cancel" class="quiet">Rester</button>
-      <button value="leave" class="danger">Quitter le serveur</button>
+      <p id="leave-text" class="muted"></p>
+      <div class="card-foot">
+        <button value="cancel" class="btn">Rester</button>
+        <button value="leave" class="btn danger">Quitter le serveur</button>
+      </div>
     </form>
   </dialog>
 </body>

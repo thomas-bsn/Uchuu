@@ -74,7 +74,7 @@ async def test_access_needs_the_password_and_is_off_without_one(bot, bot_setting
         assert page.status_code == 401 and "app.js" not in page.text  # page de connexion
         assert (await client.get("/admin/style.css")).status_code == 200
         assert (await client.post("/admin/login", json={"password": "faux"})).status_code == 401
-        for path in ("app.js", "logo.png", "api/state"):
+        for path in ("app.js", "api/state"):
             assert (await client.get(f"/admin/{path}")).status_code == 401
         assert (await client.get("/admin/index.html")).status_code == 404
     async with make_client(bot, bot_settings, headers={"X-Uchuu": "1"}) as client:
