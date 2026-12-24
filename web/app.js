@@ -141,6 +141,8 @@ function renderHome() {
   const todo = todoList();
   $("headline").textContent = !online ? "Uchuu est hors ligne"
     : todo.length ? `${todo.length} chose${todo.length > 1 ? "s" : ""} à regarder` : "Tout fonctionne";
+  document.querySelector(".hero").dataset.mood = !online ? "bad" : todo.length ? "warn" : "good";
+  $("hero-icon").replaceChildren(icon(online && !todo.length ? "check" : "alert"));
   $("todo").replaceChildren(...todo);
   $("todo").hidden = !todo.length;
   $("all-good").hidden = !online || todo.length > 0;
@@ -359,6 +361,10 @@ function markCurrent() {
     if (link.hash === here) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
+  // La pastille glisse d'une page à l'autre
+  const current = document.querySelector("nav a[aria-current]");
+  $("marker").hidden = !current;
+  if (current) $("marker").style.transform = `translateY(${current.offsetTop}px)`;
 }
 
 function route() {

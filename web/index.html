@@ -10,6 +10,9 @@
 </head>
 <body class="app" data-view="accueil">
   <svg hidden aria-hidden="true">
+    <symbol id="i-exit" viewBox="0 0 24 24"><path d="M10 4H5v16h5M15 8l4 4-4 4M19 12H9"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 5v9M12 18.500v.01"/></symbol>
     <symbol id="i-gift" viewBox="0 0 24 24"><path d="M4 11h16v9H4zM3 7h18v4H3zM12 7v13M12 7c-2-5-7-4-5 0M12 7c2-5 7-4 5 0"/></symbol>
     <symbol id="i-laugh" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 14c1.5 3 6.500 3 8 0zM8 9l2 1M16 9l-2 1"/></symbol>
     <symbol id="i-cup" viewBox="0 0 24 24"><path d="M8 4h8v6a4 4 0 0 1-8 0zM8 6H4c0 4 2 5 4 5M16 6h4c0 4-2 5-4 5M12 14v6M8 20h8"/></symbol>
@@ -28,6 +31,7 @@
       <div><strong>Uchuu</strong><span id="status">Connexion…</span></div>
     </div>
     <nav aria-label="Pages">
+      <span id="marker" aria-hidden="true" hidden></span>
       <a href="#accueil"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>Accueil</a>
       <a href="#modules"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Modules</a>
       <a href="#commandes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7l5 5-5 5M12 18h7"/></svg>Commandes</a>
@@ -38,15 +42,19 @@
       <h2>Serveurs</h2>
       <ul id="side-guilds"></ul>
     </div>
-    <button type="button" id="logout" class="btn">Se déconnecter</button>
+    <button type="button" id="logout" class="btn"><svg aria-hidden="true"><use href="#i-exit"/></svg>Se déconnecter</button>
   </aside>
 
   <main>
     <section id="page-accueil" class="view">
       <header class="card hero">
-        <img src="/admin/logo.png" alt="">
-        <h1 id="headline">Chargement…</h1>
-        <p id="all-good" class="muted" hidden>Rien à signaler depuis 24 h.</p>
+        <div class="hero-head">
+          <span id="hero-icon" class="icon"></span>
+          <div>
+            <h1 id="headline">Chargement…</h1>
+            <p id="all-good" class="muted" hidden>Rien à signaler depuis 24 h.</p>
+          </div>
+        </div>
         <ul id="todo" class="links" hidden></ul>
       </header>
       <section class="card only-mobile">
