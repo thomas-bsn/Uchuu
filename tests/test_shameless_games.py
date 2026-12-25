@@ -75,27 +75,6 @@ async def test_series_first_seen_at_a_later_game_is_still_announced_once(guild, 
     assert "Les Chauves" in sent[0]["embed"].title
 
 
-async def test_missing_announce_channel_config_fails_so_the_event_is_retried(
-    guild, fake_bot, make_client, shameless_settings, post_event
-):
-    unconfigured = replace(shameless_settings, announce_channel_id=None)
-    await load_games(fake_bot, unconfigured)
-    event = game_completed("g-1")
-
-    failed = await post_event(await make_client(settings=unconfigured), event)
-
-    assert failed.status_code == 500
-    assert announce_channel(guild).sent == []
-
-    # config corrigée + redémarrage : le retry de Shameless publie le récap
-    rebooted = FakeBot(guilds=[guild])
-    await load_games(rebooted, shameless_settings)
-    retry = await post_event(await make_client(rebooted), event)
-
-    assert retry.json()["status"] == "processed"
-    assert len(announce_channel(guild).sent) == 1
-
-
 async def test_unreachable_announce_channel_fails_so_the_event_is_retried(
     guild, fake_bot, make_client, shameless_settings, post_event
 ):

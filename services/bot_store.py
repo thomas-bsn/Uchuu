@@ -1,6 +1,7 @@
-"""Réglages du bot modifiables sans redéployer : préfixe, statut, mode troll, targets, journal (même SQLite que le reste)."""
+"""Réglages du bot modifiables sans redéployer : préfixe, statut, Shameless, mode troll, targets, journal (même SQLite que le reste)."""
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -66,6 +67,21 @@ class BotStore(SqliteStore):
 
     def set_status(self, status: str) -> None:
         self._set("status", status)
+
+    def shameless(self) -> dict:
+        """Champs de `ShamelessSettings` choisis depuis /admin ; un champ absent garde sa variable SHAMELESS_*."""
+        with self._conn() as conn:
+            rows = conn.execute("SELECT key, value FROM bot_settings WHERE key LIKE 'shameless.%'").fetchall()
+        return {key.removeprefix("shameless."): json.loads(value) for key, value in rows}
+
+    def set_shameless(self, values: dict) -> None:
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")  # tout ou rien : une clé sans les deux autres couperait la liaison
+            conn.executemany(
+                "INSERT INTO bot_settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [(f"shameless.{name}", json.dumps(value)) for name, value in values.items()],
+            )
+            conn.execute("COMMIT")
 
     def add_log(self, at: float, level: str, text: str) -> None:
         with self._conn() as conn:

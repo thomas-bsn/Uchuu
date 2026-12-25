@@ -37,9 +37,21 @@ class MyBot(commands.Bot):
 
     def __init__(self, settings: BotSettings):
         self.store = BotStore(settings.shameless.db_path)
+        self._apply_shameless(settings.shameless, self.store.shameless())
         super().__init__(command_prefix=self.store.prefix() or settings.discord.prefix, intents=discord.Intents.all())
         self.settings = settings
         self.started_at = time.time()
+
+    @staticmethod
+    def _apply_shameless(shameless, values: dict) -> None:
+        """Modifie l'objet partagé par les cogs et l'API : le changement vaut tout de suite."""
+        for name, value in values.items():
+            if hasattr(shameless, name):  # réglage d'une autre version du bot : ignoré
+                setattr(shameless, name, value)
+
+    async def set_shameless(self, values: dict) -> None:
+        await asyncio.to_thread(self.store.set_shameless, values)
+        self._apply_shameless(self.settings.shameless, values)
 
     async def set_prefix(self, prefix: str) -> None:
         """Change le préfixe tout de suite et pour les prochains démarrages."""

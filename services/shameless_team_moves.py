@@ -4,6 +4,7 @@ Un seul move, à la formation des Teams : les events de Game ne redéplacent per
 les joueurs reviennent quand ils veulent. Mapping Team -> vocal et lecture du snapshot :
 services.shameless_payloads.
 
+Fonction coupée, serveur ou vocal non réglé -> rien à faire, l'event est traité.
 Erreurs :
 - config (serveur / vocal d'équipe introuvable) -> exception, 500, Shameless retente ;
 - payload mal formé (Team absente, players null, discord_id invalide) -> ignoré et logué,
@@ -23,15 +24,18 @@ logger = logging.getLogger(__name__)
 
 def make_teams_formed_handler(bot, settings):
     async def on_teams_formed(event: ShamelessEvent) -> None:
+        voice_ids = team_voice_ids(settings)
+        if not settings.moves_enabled or not settings.guild_id or not all(voice_ids.values()):
+            return
         series_id = event.data.get("series_id")
-        guild = bot.get_guild(settings.guild_id) if settings.guild_id else None
+        guild = bot.get_guild(settings.guild_id)
         if guild is None:
             raise RuntimeError(f"Shameless guild {settings.guild_id} introuvable")
 
         # résolution AVANT tout move : move_to(None) déconnecterait le membre.
         channels = {}
-        for team_key, channel_id in team_voice_ids(settings).items():
-            channel = guild.get_channel(channel_id) if channel_id else None
+        for team_key, channel_id in voice_ids.items():
+            channel = guild.get_channel(channel_id)
             if channel is None:
                 raise RuntimeError(f"vocal d'équipe {channel_id} (Team {team_key}) introuvable")
             channels[team_key] = channel

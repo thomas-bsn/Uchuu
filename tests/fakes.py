@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+import discord
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -65,6 +66,12 @@ class FakeVoiceState:
     channel: "FakeVoiceChannel"
 
 
+def permissions_without(denied) -> discord.Permissions:
+    permissions = discord.Permissions.all()
+    permissions.update(**dict.fromkeys(denied, False))
+    return permissions
+
+
 @dataclass(eq=False)
 class FakeVoiceChannel:
     id: int
@@ -72,11 +79,15 @@ class FakeVoiceChannel:
     position: int = 0
     name: str = "voice"
     guild: "FakeGuild | None" = None  # comme discord.VoiceChannel.guild
+    denied: tuple[str, ...] = ()  # permissions refusées au bot
 
     def __post_init__(self):
         self.members = list(self.members)
         for member in self.members:
             member.voice_channel = self
+
+    def permissions_for(self, _member) -> discord.Permissions:
+        return permissions_without(self.denied)
 
 
 @dataclass(eq=False)
@@ -84,6 +95,10 @@ class FakeTextChannel:
     id: int
     name: str = "text"
     sent: list[dict[str, Any]] = field(default_factory=list)  # kwargs de chaque send()
+    denied: tuple[str, ...] = ()  # permissions refusées au bot
+
+    def permissions_for(self, _member) -> discord.Permissions:
+        return permissions_without(self.denied)
 
     async def send(self, content=None, **kwargs):
         self.sent.append({"content": content, **kwargs})
@@ -195,6 +210,8 @@ class FakeGuild:
     voice_channels: list[FakeVoiceChannel] = field(default_factory=list)
     text_channels: list[FakeTextChannel] = field(default_factory=list)
     extra_members: list[FakeMember] = field(default_factory=list)  # membres hors vocal
+    name: str = "Zoo"
+    me: Any = None
 
     def __post_init__(self):
         self.voice_channels = list(self.voice_channels)
@@ -234,11 +251,17 @@ class FakeGuild:
 class FakeBot:
     """Ce que les handlers / routes voient du bot : get_guild / get_channel + runtime_loop."""
 
+    latency = 0.042
+
     def __init__(self, guilds=(), runtime_loop=None):
         self.guilds: list[FakeGuild] = list(guilds)
         self.runtime_loop = runtime_loop
         self.loop = runtime_loop
         self.views: list[Any] = []  # vues persistantes enregistrées (add_view)
+        self.ready = True
+
+    def is_ready(self) -> bool:
+        return self.ready
 
     def add_view(self, view, *, message_id: int | None = None):
         self.views.append(view)
@@ -675,6 +698,12 @@ class FakeShamelessApi:
             guard(request)
             api.pronostics.setdefault(series_id, {})[payload.pronostiqueurDiscordId] = payload.model_dump()
             return {"seriesId": series_id, **payload.model_dump()}
+
+        @app.get("/bot/sante")
+        async def sante(request: Request):
+            record(request)
+            guard(request)
+            return {"status": "ok"}
 
         @app.get("/bot/games/{game_id}/pronostics")
         async def get_game_pronostics(game_id: int, request: Request):

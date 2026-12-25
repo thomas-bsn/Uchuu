@@ -26,7 +26,7 @@ class Guild:
     icon = None
     member_count = 12
     me = None
-    voice_channels = ()
+    voice_channels = text_channels = ()
 
     def __init__(self, guild_id, name):
         self.id, self.name, self.left = guild_id, name, False

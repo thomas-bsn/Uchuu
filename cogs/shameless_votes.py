@@ -1,7 +1,7 @@
 """Cog Shameless « Votes » (#15) : bulletin MVP/DOFD d'une Game, annonce à la clôture.
 
 À `game_completed`, le bot lit le contexte de la Game (`GET /bot/games/{id}`) et propose le
-bulletin (MVP + DOFD) dans `SHAMELESS_VOTE_CHANNEL_ID`. Chaque bulletin validé part vers
+bulletin (MVP + DOFD) dans le salon des votes. Chaque bulletin validé part vers
 `PUT /bot/games/{id}/votes` ; une erreur 400/409 de l'API est affichée au votant. Dix minutes
 après `completedAt`, le bot relit `GET /bot/games/{id}/votes` et annonce les gagnants (tous les
 ex æquo). L'API reste la seule source des résultats : le bot ne conserve ni décompte ni gagnant.
@@ -70,6 +70,10 @@ class ShamelessVotes(commands.Cog):
         self._clock = clock
         self._closers: dict[str, asyncio.TimerHandle] = {}
 
+    @property
+    def enabled(self) -> bool:
+        return self.settings.votes_enabled and self.settings.vote_channel_id is not None
+
     async def cog_load(self):
         get_dispatcher(self.bot).register(EVENT_GAME_COMPLETED, self.on_game_completed)
         await self._reconcile()
@@ -92,6 +96,8 @@ class ShamelessVotes(commands.Cog):
     # =========================
 
     async def on_game_completed(self, event: ShamelessEvent) -> None:
+        if not self.enabled:
+            return
         game_id = game_id_of(event.data)
         if game_id is None:
             logger.warning(
@@ -134,7 +140,7 @@ class ShamelessVotes(commands.Cog):
         )
 
     async def _post_bulletin_once(self, game_id: str, game: dict[str, Any], view: BulletinDeVote) -> None:
-        # salon résolu AVANT la réservation : absent / inaccessible -> exception, l'event
+        # salon résolu AVANT la réservation : introuvable / inaccessible -> exception, l'event
         # n'est pas marqué traité et Shameless retente
         channel = await self._vote_channel()
         if not await asyncio.to_thread(self.store.claim_bulletin, game_id):
@@ -159,6 +165,9 @@ class ShamelessVotes(commands.Cog):
         mvp_player_id: int | None,
         dofd_player_id: int | None,
     ) -> None:
+        if not self.enabled:
+            await self._reply(interaction, "Les votes sont coupés pour le moment.")
+            return
         own = linked_player_id(players, interaction.user.id)
         for titre, player_id in (("MVP", mvp_player_id), ("DOFD", dofd_player_id)):
             if player_id is not None and own is not None and player_id == own:
@@ -215,6 +224,8 @@ class ShamelessVotes(commands.Cog):
         self._closers.pop(game_id, None)
         if not await asyncio.to_thread(self.store.claim_announce, game_id):
             return  # déjà annoncé (rejeu, double réveil)
+        if not self.enabled:
+            return  # coupé avant la clôture : résultats abandonnés, pas ressortis des jours plus tard
         try:
             results = await self._api_client().get_votes(int(game_id))
         except ShamelessApiError as error:
@@ -242,8 +253,6 @@ class ShamelessVotes(commands.Cog):
 
     async def _vote_channel(self):
         channel_id = self.settings.vote_channel_id
-        if channel_id is None:
-            raise RuntimeError("SHAMELESS_VOTE_CHANNEL_ID absent : bulletin MVP/DOFD impossible")
         # pas dans le cache -> fetch ; s'il lève, le webhook répond 500 et Shameless retente
         return self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
 

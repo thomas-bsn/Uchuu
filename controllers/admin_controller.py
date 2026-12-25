@@ -12,6 +12,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from controllers.shameless_controller import require_bot_ready, run_on_bot_loop
+from services.shameless_health import read_health
+from services.shameless_liaison import LiaisonError, exchange_code
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +127,41 @@ class Message(BaseModel):
     content: str = Field(min_length=1, max_length=2000)
 
 
+class Liaison(BaseModel):
+    code: str = Field(min_length=1, max_length=2000)
+    bot_url: str = Field(max_length=300)
+
+
+class ShamelessForm(BaseModel):
+    """Champs de `ShamelessSettings` réglables sur la page Shameless."""
+
+    guild_id: int | None
+    team1_voice_id: int | None
+    team2_voice_id: int | None
+    announce_channel_id: int | None
+    vote_channel_id: int | None
+    pronostics_channel_id: int | None
+    clips_channel_id: int | None
+    spectator_channel_id: int | None
+    vote_duration_seconds: int = Field(ge=60, le=86400)
+    moves_enabled: bool
+    links_enabled: bool
+    announces_enabled: bool
+    votes_enabled: bool
+    pronostics_enabled: bool
+    clips_enabled: bool
+
+
+VOICE_NAMES = {"team1_voice_id": "Vocal Équipe A", "team2_voice_id": "Vocal Équipe B"}
+TEXT_NAMES = {
+    "announce_channel_id": "Salon des annonces",
+    "vote_channel_id": "Salon des votes",
+    "pronostics_channel_id": "Salon des pronostics",
+    "clips_channel_id": "Salon des clips",
+    "spectator_channel_id": "Salon du lien spectateur",
+}
+
+
 class Target(BaseModel):
     user_id: int = Field(gt=0, lt=2**63)
     name: str = Field(default="", max_length=40)
@@ -152,7 +189,6 @@ def list_commands(bot) -> list[dict]:
 
 async def read_state(bot, settings) -> dict:
     troll, santa = bot.get_cog("Troll"), bot.get_cog("SecretSanta")
-    shameless = settings.shameless
     guilds = []
     for guild in sorted(bot.guilds, key=lambda g: g.name.lower()):
         draw = await asyncio.to_thread(santa.store.latest_draw, guild.id)
@@ -167,7 +203,7 @@ async def read_state(bot, settings) -> dict:
             "members": guild.member_count,
             "in_voice": sum(len(channel.members) for channel in guild.voice_channels),
             "joined_at": guild.me.joined_at.timestamp() if guild.me and guild.me.joined_at else None,
-            "shameless": guild.id == shameless.guild_id,
+            "shameless": guild.id == settings.shameless.guild_id,
             "santa": progress,
         })
     return {
@@ -187,13 +223,6 @@ async def read_state(bot, settings) -> dict:
                         for user_id, name in troll.targets.items()],
         },
         "santa": {"enabled": await asyncio.to_thread(santa.store.is_enabled)},
-        # Réglés par les variables SHAMELESS_* : affichés, pas modifiables ici
-        "shameless": [
-            {"name": "Annonces et récaps", "setting": "SHAMELESS_ANNOUNCE_CHANNEL_ID", "active": bool(shameless.announce_channel_id)},
-            {"name": "Votes MVP / DOFD", "setting": "SHAMELESS_VOTE_CHANNEL_ID", "active": bool(shameless.vote_channel_id)},
-            {"name": "Pronostics", "setting": "SHAMELESS_PRONOSTICS_CHANNEL_ID", "active": bool(shameless.pronostics_channel_id)},
-            {"name": "Clips", "setting": "SHAMELESS_CLIPS_CHANNEL_ID", "active": bool(shameless.clips_channel_id)},
-        ],
         "journal": await asyncio.to_thread(bot.store.journal),
         "command_uses": await asyncio.to_thread(bot.store.command_uses),
     }
@@ -326,6 +355,74 @@ async def retry_santa(request: Request, guild_id: int):
 @api.delete("/guilds/{guild_id}", status_code=204)
 async def leave_guild(request: Request, guild_id: int):
     await on_bot(request, find_guild(request, guild_id).leave())
+
+
+@api.get("/shameless")
+async def get_shameless(request: Request):
+    bot, shameless = request.app.state.bot, request.app.state.settings.shameless
+
+    async def read():
+        def channels(items):
+            return [{"id": str(c.id), "name": c.name} for c in items]
+
+        values = {name: getattr(shameless, name) for name in ShamelessForm.model_fields}
+        return {
+            # Jamais les clés : seulement si elles sont là
+            "linked": all((shameless.api_url, shameless.bot_api_key, shameless.webhook_secret, shameless.bot_to_api_key)),
+            "web_url": shameless.web_url,
+            "settings": {k: str(v) if v is not None and k.endswith("_id") else v for k, v in values.items()},
+            "guilds": [
+                {"id": str(g.id), "name": g.name, "voice": channels(g.voice_channels), "text": channels(g.text_channels)}
+                for g in sorted(bot.guilds, key=lambda g: g.name.lower())
+            ],
+        }
+
+    return await on_bot(request, read())
+
+
+@api.get("/shameless/health")
+async def get_shameless_health(request: Request):
+    return await read_health(request.app.state.bot, request.app.state.settings.shameless)
+
+
+@api.post("/shameless/liaison", status_code=204)
+async def link_shameless(request: Request, body: Liaison):
+    try:
+        values = await exchange_code(body.code, body.bot_url)
+    except LiaisonError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    await on_bot(request, request.app.state.bot.set_shameless(values))
+    logger.info("Shameless : bot lié depuis le site")
+
+
+def check_channels(bot, form: ShamelessForm) -> None:
+    """Refuse un salon absent du serveur choisi ou du mauvais type."""
+    guild = bot.get_guild(form.guild_id) if form.guild_id else None
+    if form.guild_id and guild is None:
+        raise HTTPException(status_code=400, detail="Le bot n'est pas sur ce serveur.")
+    for names, kind in ((VOICE_NAMES, "voice_channels"), (TEXT_NAMES, "text_channels")):
+        known = {channel.id for channel in getattr(guild, kind)} if guild else set()
+        for field, label in names.items():
+            channel_id = getattr(form, field)
+            if channel_id is None or channel_id in known:
+                continue
+            if guild is None:
+                raise HTTPException(status_code=400, detail="Choisis d'abord un serveur.")
+            raise HTTPException(status_code=400, detail=f"{label} : introuvable sur {guild.name}, choisis-en un autre.")
+    if form.team1_voice_id and form.team1_voice_id == form.team2_voice_id:
+        raise HTTPException(status_code=400, detail="Les vocaux des deux équipes doivent être différents.")
+
+
+@api.put("/shameless", status_code=204)
+async def set_shameless(request: Request, body: ShamelessForm):
+    bot = request.app.state.bot
+
+    async def save():
+        check_channels(bot, body)
+        await bot.set_shameless(body.model_dump())
+
+    await on_bot(request, save())
+    logger.info("Shameless : réglages modifiés depuis le site")
 
 
 router.include_router(api)

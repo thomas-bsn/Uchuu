@@ -1,6 +1,6 @@
 """Client HTTP du bot vers l'API Shameless (routes `/bot/...`, ADR 0013 de Shameless).
 
-Seul endroit qui connaît `SHAMELESS_API_URL` et `SHAMELESS_BOT_TO_API_KEY` : la clé part en
+Seul endroit qui utilise l'adresse et la clé de l'API (liaison ou `SHAMELESS_*`) : la clé part en
 `Authorization: Bearer` et n'apparaît jamais dans un message d'erreur. Les handlers Discord
 reçoivent une `ShamelessApiError` : `is_permanent` dit si un retry peut encore réparer
 (payload refusé, votes clos) ou non (panne réseau, 5xx, clé à corriger).
@@ -179,6 +179,10 @@ class ShamelessApiClient:
             return {}
         return body if isinstance(body, dict) else {}
 
+    async def get_sante(self) -> None:
+        """`GET /bot/sante` : ne lève rien si l'API répond et accepte la clé du bot."""
+        await self._request("GET", "/bot/sante")
+
     async def _request(
         self,
         method: str,
@@ -218,8 +222,22 @@ def _error_detail(response: httpx.Response) -> str:
     return (response.text or "").strip()[:200] or "sans détail"
 
 
+class _LinkedClient(ShamelessApiClient):
+    """Relit l'adresse et la clé à chaque appel : les cogs gardent leur client, et une nouvelle
+    liaison faite depuis /admin doit valoir sans redémarrer."""
+
+    def __init__(self, settings):
+        super().__init__(settings.api_url, settings.bot_to_api_key)
+        self._settings = settings
+
+    async def _request(self, *args, **kwargs) -> httpx.Response:
+        self._http.base_url = self._settings.api_url
+        self._http.headers["Authorization"] = f"Bearer {self._settings.bot_to_api_key}"
+        return await super()._request(*args, **kwargs)
+
+
 def client_from_settings(settings) -> ShamelessApiClient:
-    """Client configuré par `SHAMELESS_API_URL` + `SHAMELESS_BOT_TO_API_KEY`.
+    """Client de l'API liée (`api_url` + `bot_to_api_key`, depuis /admin ou `SHAMELESS_*`).
 
     Config absente -> `ShamelessApiError` (pas de statut) : l'appel échoue, l'event n'est pas
     acquitté, Shameless retente une fois la config corrigée.
@@ -228,4 +246,4 @@ def client_from_settings(settings) -> ShamelessApiClient:
         raise ShamelessApiError(
             "SHAMELESS_API_URL et SHAMELESS_BOT_TO_API_KEY sont requis pour appeler l'API Shameless"
         )
-    return ShamelessApiClient(settings.api_url, settings.bot_to_api_key)
+    return _LinkedClient(settings)

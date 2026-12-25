@@ -10,6 +10,7 @@ from services.shameless_events import (
     get_dispatcher,
     verify_signature,
 )
+from services.shameless_health import read_health
 from services.shameless_store import DONE, IN_PROGRESS
 from services.shameless_voice import pick_voice_candidates
 
@@ -58,6 +59,25 @@ async def get_voice_candidates(request: Request):
     if result is None:
         raise HTTPException(status_code=503, detail="shameless guild unavailable")
     return result
+
+
+@router.get("/health", dependencies=[Depends(require_shameless_api)])
+async def get_health(
+    request: Request,
+    x_shameless_timestamp: str | None = Header(default=None),
+    x_shameless_signature: str | None = Header(default=None),
+):
+    settings = request.app.state.settings.shameless
+    # Sans passer par la boucle du bot : la santé doit répondre même s'il démarre ou s'il est bloqué
+    health = await read_health(request.app.state.bot, settings)
+    health["webhook_signature_ok"] = bool(settings.webhook_secret) and verify_signature(
+        secret=settings.webhook_secret,
+        body=b"",
+        timestamp=x_shameless_timestamp,
+        signature=x_shameless_signature,
+        tolerance_seconds=settings.webhook_tolerance_seconds,
+    )
+    return health
 
 
 # =========================

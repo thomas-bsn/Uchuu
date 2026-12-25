@@ -1,7 +1,9 @@
 """Config de l'intégration Shameless (une Instance par déploiement).
 
 Sous-section de `bot_settings.BotSettings` (`settings.shameless`), lue depuis les variables
-SHAMELESS_* par `BotSettings.from_env`. Pas d'IDs communautaires ni de secrets dans le dépôt.
+SHAMELESS_* par `BotSettings.from_env`. Un seul objet, partagé par les cogs et l'API : la
+page /admin le modifie sur place et le changement vaut tout de suite, donc toujours lire
+l'attribut à l'usage, jamais une copie gardée au démarrage. Pas d'IDs communautaires ni de secrets dans le dépôt.
 Voir .env.example et docs/shameless.md.
 """
 from __future__ import annotations
@@ -9,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
-@dataclass(frozen=True)
+@dataclass
 class ShamelessSettings:
     # Secret HMAC des webhooks API -> bot (distinct de bot_api_key)
     webhook_secret: str | None = None
@@ -37,6 +39,15 @@ class ShamelessSettings:
     # Durée du vote : la clôture est annoncée `CompletedAt` + cette durée (10 min)
     vote_duration_seconds: float = 600.0
     web_url: str | None = None
+    # Salon du lien spectateur de la draft. Vide -> celui des annonces.
+    spectator_channel_id: int | None = None
+    # Interrupteurs de /admin : une fonction coupée ne fait rien et n'échoue pas
+    moves_enabled: bool = True
+    links_enabled: bool = True
+    announces_enabled: bool = True
+    votes_enabled: bool = True
+    pronostics_enabled: bool = True
+    clips_enabled: bool = True
     # #16 : salon des bulletins de pronostics. Vide -> la fonctionnalité est désactivée.
     pronostics_channel_id: int | None = None
     # Intervalle de re-vérification des résultats de pronostics (MVP/DOFD après clôture

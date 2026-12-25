@@ -61,12 +61,10 @@ class ShamelessPronostics(commands.Cog):
 
     @property
     def enabled(self) -> bool:
-        """Sans salon de pronostics configuré, la fonctionnalité est désactivée."""
-        return self.settings.pronostics_channel_id is not None
+        """Relu à chaque usage : l'interrupteur et le salon changent depuis /admin."""
+        return self.settings.pronostics_enabled and self.settings.pronostics_channel_id is not None
 
     async def cog_load(self):
-        if not self.enabled:
-            return
         dispatcher = get_dispatcher(self.bot)
         dispatcher.register(EVENT_TEAMS_FORMED, self.on_teams_formed)
         dispatcher.register(EVENT_GAME_COMPLETED, self.on_game_completed)
@@ -78,12 +76,9 @@ class ShamelessPronostics(commands.Cog):
     @commands.Cog.listener()
     async def on_ready(self):
         # (re)connexion / redémarrage : relit les bulletins ouverts et les résultats en attente
-        if self.enabled:
-            await self._reconcile()
+        await self._reconcile()
 
     async def cog_unload(self):
-        if not self.enabled:
-            return
         dispatcher = get_dispatcher(self.bot)
         dispatcher.unregister(EVENT_TEAMS_FORMED, self.on_teams_formed)
         dispatcher.unregister(EVENT_GAME_COMPLETED, self.on_game_completed)
@@ -99,6 +94,8 @@ class ShamelessPronostics(commands.Cog):
     # =========================
 
     async def on_teams_formed(self, event: ShamelessEvent) -> None:
+        if not self.enabled:
+            return
         series_id = series_id_of(event.data)
         if series_id is None:
             logger.warning("shameless: series_id absent ou invalide, pronostics non proposés : %r",
@@ -116,6 +113,8 @@ class ShamelessPronostics(commands.Cog):
         await asyncio.to_thread(self.store.lock, series_id, game_number)
 
     async def on_game_completed(self, event: ShamelessEvent) -> None:
+        if not self.enabled:
+            return
         data = event.data
         game_id = game_id_of(data)
         series_id = series_id_of(data)
@@ -141,7 +140,7 @@ class ShamelessPronostics(commands.Cog):
         if composition is None:
             return  # aucune Game ouverte : rien à proposer
 
-        # salon résolu AVANT la réservation (comme #15) : absent / inaccessible -> exception,
+        # salon résolu AVANT la réservation (comme #15) : introuvable / inaccessible -> exception,
         # la réservation n'est pas consommée et un retry peut publier le bulletin
         channel = await self._pronostics_channel()
         view = PronosticsView(composition, on_submit=self._submit)
@@ -166,6 +165,9 @@ class ShamelessPronostics(commands.Cog):
     # =========================
 
     async def _submit(self, interaction, composition: Composition, choice: PronosticChoice) -> None:
+        if not self.enabled:
+            await self._reply(interaction, "Les pronostics sont coupés pour le moment.")
+            return
         user_id = str(interaction.user.id)
         if user_id in composition.linked_discord_ids:
             await self._reply(
@@ -262,6 +264,8 @@ class ShamelessPronostics(commands.Cog):
 
     async def reconcile_pronostics(self) -> None:
         """Re-vérifie les Games en attente : MVP/DOFD arrivent après la clôture des votes."""
+        if not self.enabled:
+            return
         for game_id, series_id, _game_number in await asyncio.to_thread(self.store.pending):
             await self._announce_results(game_id, series_id)
 
@@ -272,6 +276,8 @@ class ShamelessPronostics(commands.Cog):
         la Game suivante a pu s'ouvrir pendant l'arrêt (aucun event reçu), ou le bulletin
         d'une Game ouverte n'avait pas pu être publié. Chaque échec est logué sans casser
         le chargement du cog."""
+        if not self.enabled:
+            return
         try:
             await self.reconcile_pronostics()
         except Exception:
@@ -302,8 +308,6 @@ class ShamelessPronostics(commands.Cog):
 
     async def _pronostics_channel(self):
         channel_id = self.settings.pronostics_channel_id
-        if channel_id is None:
-            raise RuntimeError("SHAMELESS_PRONOSTICS_CHANNEL_ID absent : bulletin impossible")
         return self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
 
     def _api_client(self) -> ShamelessApiClient:

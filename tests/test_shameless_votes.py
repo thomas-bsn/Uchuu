@@ -186,18 +186,6 @@ async def test_each_cog_listening_to_game_completed_runs_on_the_same_event(
     assert len(guild.get_channel(VOTE).sent) == 1  # bulletin de #15
 
 
-async def test_a_missing_vote_channel_fails_the_event_so_shameless_retries(
-    fake_bot, guild, shameless_settings, fake_api, make_client, post_event, game, clock
-):
-    unconfigured = replace(shameless_settings, vote_channel_id=None)
-    await load_votes(fake_bot, unconfigured, api=api_client(fake_api), clock=clock)
-
-    response = await post_event(await make_client(settings=unconfigured), game_completed(game_id=1))
-
-    assert response.status_code == 500
-    assert guild.get_channel(VOTE).sent == []
-
-
 async def test_a_transiently_unavailable_context_lets_shameless_retry(
     fake_bot, guild, shameless_settings, fake_api, make_client, post_event, clock
 ):

@@ -60,9 +60,9 @@ class ShamelessClips(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message):
-        """Chaque vidéo publiée dans `SHAMELESS_CLIPS_CHANNEL_ID` part vers l'API."""
-        if self.settings.clips_channel_id is None:
-            return  # salon non configuré : dépôt des clips désactivé
+        """Chaque vidéo publiée dans le salon des clips part vers l'API."""
+        if not self.settings.clips_enabled or self.settings.clips_channel_id is None:
+            return  # coupé ou sans salon : dépôt des clips désactivé
         if getattr(message.channel, "id", None) != self.settings.clips_channel_id:
             return
         author = getattr(message, "author", None)
