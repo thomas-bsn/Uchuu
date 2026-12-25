@@ -185,7 +185,7 @@ async def test_nothing_is_posted_without_url_or_without_channel(
 # COMMUN
 # =========================
 
-async def test_links_switched_off_do_nothing(
+async def test_links_switched_off_send_nothing_but_tell_shameless(
     links, captain, guild, fake_api, shameless_settings, client, post_event
 ):
     links.settings = replace(shameless_settings, links_enabled=False)
@@ -193,8 +193,8 @@ async def test_links_switched_off_do_nothing(
     responses = [await post_event(client, event) for event in (captain_link(), spectator_link())]
 
     assert [r.json()["status"] for r in responses] == ["processed"] * 2
-    assert captain.dms == [] and fake_api.calls == []
-    assert guild.get_channel(ANNOUNCE).sent == []
+    assert captain.dms == [] and guild.get_channel(ANNOUNCE).sent == []
+    assert len(fake_api.calls) == 1 and "autre" in str(fake_api.calls[0])
 
 
 async def test_draft_links_never_reach_the_logs(links, captain, guild, fake_api, client, post_event, caplog):

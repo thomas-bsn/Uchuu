@@ -121,7 +121,7 @@ Shameless envoie `teams_formed` quand le Picker valide les Teams et la Série, a
 
 ## Liens de draft (`captain_link` / `spectator_link`)
 
-Cog `cogs.shameless_links`. Un lien de draft est un secret : il n'apparaît dans aucun log. Réglages `links_enabled` (coupé : le bot ne fait rien et acquitte) et `spectator_channel_id` (absent : salon d'annonce ; aucun des deux : rien n'est posté).
+Cog `cogs.shameless_links`. Un lien de draft est un secret : il n'apparaît dans aucun log. Réglages `links_enabled` (coupé : rien ne part, et le bot répond `dm-echec` `autre` pour que l'organisateur envoie le lien) et `spectator_channel_id` (absent : salon d'annonce ; aucun des deux : rien n'est posté).
 
 ```json
 { "series_id": "7", "team": "A", "team_name": "Équipe A", "captain": { "name": "Zed Main", "discord_id": "101" }, "url": "https://…" }

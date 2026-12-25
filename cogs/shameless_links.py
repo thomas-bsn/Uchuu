@@ -48,14 +48,13 @@ class ShamelessLinks(commands.Cog):
     # =========================
 
     async def on_captain_link(self, event: ShamelessEvent) -> None:
-        if not self.settings.links_enabled:
-            return
         series_id, team = series_id_of(event.data), event.data.get("team")
         if series_id is None or team not in TEAM_KEYS:
             # payload non réparable par un retry : log + event acquitté
             logger.warning("shameless: lien capitaine sans Série ou Équipe valide, ignoré")
             return
-        failure = await self._send_to_captain(series_id, team, event.data)
+        # Liens coupés : le dire quand même, sinon l'organisateur attend un MP qui ne partira pas
+        failure = await self._send_to_captain(series_id, team, event.data) if self.settings.links_enabled else OTHER
         await self._report(series_id, team, failure)
 
     async def on_spectator_link(self, event: ShamelessEvent) -> None:
