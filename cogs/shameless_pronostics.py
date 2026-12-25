@@ -22,6 +22,7 @@ import logging
 
 from discord.ext import commands
 
+from services.shameless_channels import post
 from services.shameless_client import ShamelessApiClient, ShamelessApiError, client_from_settings
 from services.shameless_events import (
     EVENT_GAME_COMPLETED,
@@ -140,17 +141,21 @@ class ShamelessPronostics(commands.Cog):
         if composition is None:
             return  # aucune Game ouverte : rien à proposer
 
-        # salon résolu AVANT la réservation (comme #15) : introuvable / inaccessible -> exception,
-        # la réservation n'est pas consommée et un retry peut publier le bulletin
-        channel = await self._pronostics_channel()
         view = PronosticsView(composition, on_submit=self._submit)
         if await asyncio.to_thread(self.store.claim_bulletin, series_id, composition.game_number):
+            posted = False
             try:
-                await channel.send(embed=pronostics_embed(composition), view=view)
-            except BaseException:
-                # pas publié -> on libère pour que le retry republie
-                await asyncio.shield(asyncio.to_thread(self.store.release_bulletin, series_id, composition.game_number))
-                raise
+                posted = await post(
+                    self.bot, self.settings.pronostics_channel_id, "bulletin de pronostics",
+                    embed=pronostics_embed(composition), view=view,
+                )
+            finally:
+                if not posted:  # on libère pour qu'un prochain essai publie
+                    await asyncio.shield(
+                        asyncio.to_thread(self.store.release_bulletin, series_id, composition.game_number)
+                    )
+            if not posted:
+                return
         # publié ou déjà publié : la vue persistante est réenregistrée pour rester cliquable
         # après un redémarrage (les menus survivent à la reconnexion)
         self._register_view(view)
@@ -249,8 +254,15 @@ class ShamelessPronostics(commands.Cog):
                 continue
             if not await asyncio.to_thread(self.store.claim_result, game_id, title):
                 continue  # déjà annoncé
-            channel = await self._pronostics_channel()
-            await channel.send(embed=result_embed(title, result, winner=winner))
+            try:
+                # salon perdu : la réservation reste, sinon la boucle réessaierait chaque minute
+                await post(
+                    self.bot, self.settings.pronostics_channel_id, "résultat des pronostics",
+                    embed=result_embed(title, result, winner=winner),
+                )
+            except BaseException:
+                await asyncio.shield(asyncio.to_thread(self.store.release_result, game_id, title))
+                raise
         if pending:
             if series_id is not None:
                 await asyncio.to_thread(self.store.mark_pending, game_id, series_id, result.get("gameNumber"))
@@ -305,10 +317,6 @@ class ShamelessPronostics(commands.Cog):
     # =========================
     # HELPERS
     # =========================
-
-    async def _pronostics_channel(self):
-        channel_id = self.settings.pronostics_channel_id
-        return self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
 
     def _api_client(self) -> ShamelessApiClient:
         if self._api is None:

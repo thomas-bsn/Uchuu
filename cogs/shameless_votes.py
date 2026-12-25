@@ -22,6 +22,7 @@ from typing import Any, Callable
 import discord
 from discord.ext import commands
 
+from services.shameless_channels import post
 from services.shameless_client import ShamelessApiClient, ShamelessApiError, client_from_settings
 from services.shameless_events import EVENT_GAME_COMPLETED, ShamelessEvent, get_dispatcher
 from services.shameless_payloads import game_id_of
@@ -140,17 +141,18 @@ class ShamelessVotes(commands.Cog):
         )
 
     async def _post_bulletin_once(self, game_id: str, game: dict[str, Any], view: BulletinDeVote) -> None:
-        # salon résolu AVANT la réservation : introuvable / inaccessible -> exception, l'event
-        # n'est pas marqué traité et Shameless retente
-        channel = await self._vote_channel()
         if not await asyncio.to_thread(self.store.claim_bulletin, game_id):
             return
+        posted = False
         try:
-            await channel.send(embed=bulletin_embed(game), view=view)
+            posted = await post(
+                self.bot, self.settings.vote_channel_id, "bulletin de vote", embed=bulletin_embed(game), view=view
+            )
+        finally:
+            if not posted:
+                await asyncio.shield(asyncio.to_thread(self.store.release_bulletin, game_id))
+        if posted:
             self._register_view(view)
-        except BaseException:
-            await asyncio.shield(asyncio.to_thread(self.store.release_bulletin, game_id))
-            raise
 
     def _register_view(self, view: BulletinDeVote) -> None:
         add_view = getattr(self.bot, "add_view", None)
@@ -240,8 +242,8 @@ class ShamelessVotes(commands.Cog):
             self._schedule_close(game_id, self._clock() + RETRY_DELAY_SECONDS)
             return
         try:
-            channel = await self._vote_channel()
-            await channel.send(embed=results_embed(results))
+            # salon perdu : la réservation reste, les résultats sont abandonnés
+            await post(self.bot, self.settings.vote_channel_id, "résultat du vote", embed=results_embed(results))
         except Exception:
             await asyncio.shield(asyncio.to_thread(self.store.release_announce, game_id))
             logger.exception("shameless: annonce des résultats de la Game %s impossible", game_id)
@@ -250,11 +252,6 @@ class ShamelessVotes(commands.Cog):
     # =========================
     # HELPERS
     # =========================
-
-    async def _vote_channel(self):
-        channel_id = self.settings.vote_channel_id
-        # pas dans le cache -> fetch ; s'il lève, le webhook répond 500 et Shameless retente
-        return self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
 
     def _api_client(self) -> ShamelessApiClient:
         # config absente -> ShamelessApiError : l'event n'est pas acquitté, Shameless retente

@@ -221,6 +221,7 @@ class FakeGuild:
     extra_members: list[FakeMember] = field(default_factory=list)  # membres hors vocal
     name: str = "Zoo"
     me: Any = None
+    unavailable: bool = False  # annoncé par Discord mais pas encore chargé
 
     def __post_init__(self):
         self.voice_channels = list(self.voice_channels)
@@ -294,8 +295,11 @@ class FakeBot:
     async def fetch_channel(self, channel_id: int):
         channel = self.get_channel(channel_id)
         if channel is None:
-            raise LookupError(f"unknown channel {channel_id}")
+            raise discord_error(discord.NotFound, 404)
         return channel
+
+    async def fetch_guild(self, guild_id: int) -> FakeGuild:
+        raise discord_error(discord.NotFound, 404)  # absent du cache : quitté, sauf si un test dit le contraire
 
     def add_user(self, user_id: int) -> FakeUser:
         self.users[user_id] = FakeUser(user_id)

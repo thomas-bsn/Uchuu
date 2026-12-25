@@ -12,6 +12,7 @@ from typing import Any
 
 from discord.ext import commands
 
+from services.shameless_channels import GONE
 from services.shameless_client import ShamelessApiClient, ShamelessApiError, client_from_settings
 from services.shameless_clips import ClipRefused, published_at_iso, video_of
 from shameless_config import ShamelessSettings
@@ -81,17 +82,21 @@ class ShamelessClips(commands.Cog):
             )
         except ClipRefused as refusal:
             # refus local (type, taille, vidéo vide) : rien à télécharger ni à transmettre
-            await message.reply(str(refusal))
+            await self._reply(message, str(refusal))
             return
 
         # la pièce jointe est lue une seule fois : les rejeux réutilisent les mêmes octets
-        content = await attachment.read()
+        try:
+            content = await attachment.read()
+        except GONE as error:
+            logger.warning("shameless: clip %s supprimé ou interdit au bot (Discord %s)", attachment.id, error.status)
+            return
         try:
             deposited = await self._post_clip_with_replay(message, attachment, video, content)
         except ShamelessApiError as error:
             # listener (pas de retry côté Shameless) : l'auteur est prévenu après les rejeux
             logger.warning("shameless: dépôt du clip %s impossible : %s", attachment.id, error)
-            await message.reply(_failure_message(error))
+            await self._reply(message, _failure_message(error))
             return
 
         # 2xx (201, ou 200 au rejeu) = dépôt confirmé : l'API garde la vidéo et décide seule du
@@ -103,6 +108,12 @@ class ShamelessClips(commands.Cog):
             deposited.get("gameId"),
             deposited.get("rattachement"),
         )
+
+    async def _reply(self, message, text: str) -> None:
+        try:
+            await message.reply(text)
+        except GONE as error:  # les autres vidéos du message doivent partir quand même
+            logger.warning("shameless: réponse au clip impossible, salon supprimé ou interdit au bot (Discord %s)", error.status)
 
     async def _post_clip_with_replay(self, message, attachment, video, content: bytes) -> dict[str, Any]:
         """Dépose le clip, en rejouant le **même** `attachmentId` sur une panne transitoire.

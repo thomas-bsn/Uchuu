@@ -57,7 +57,6 @@ def pronostics_guild(guild):
     return guild
 
 
-
 # =========================
 # CLIENT (routes /bot)
 # =========================
@@ -358,8 +357,6 @@ async def test_a_stale_bulletin_submitted_after_the_api_locked_the_game_is_expla
     assert "verrouillés" in interaction.content
 
 
-
-
 # =========================
 # ANNONCE DES RÉSULTATS (après game_completed)
 # =========================
@@ -486,27 +483,6 @@ async def test_the_proposal_survives_a_restart_without_republishing(
 # =========================
 # RÉDEMARRAGE (réconciliation)
 # =========================
-
-async def test_a_bulletin_that_could_not_be_posted_is_not_consumed_so_a_retry_publishes_it(
-    pronostics_guild, fake_bot, shameless_settings, fake_api, make_client, post_event
-):
-    settings = pronostics_settings(shameless_settings)
-    fake_api.series_pronostics[5] = series_pronostics(series_id=5, game_number=1)
-    event = teams_formed(series_id=5)
-    # premier passage : le salon de pronostics n'existe pas encore -> publication impossible
-    blind = FakeBot(guilds=[FakeGuild(GUILD_ID)])
-    await load_pronostics(blind, settings, api=api_client(fake_api))
-    failed = await post_event(await make_client(blind, settings=settings), event)
-
-    assert failed.status_code == 500  # envoi Discord impossible : l'event n'est pas acquitté
-
-    # le salon existe : Shameless redélivre le même event et le bulletin part une seule fois
-    reader = FakeBot(guilds=[pronostics_guild])
-    await load_pronostics(reader, settings, api=api_client(fake_api))
-    retry = await post_event(await make_client(reader, settings=settings), event)
-
-    assert retry.json()["status"] == "processed"
-    assert len(pronostics_guild.get_channel(PRONOSTICS).sent) == 1
 
 
 async def test_a_restart_reopens_the_bulletin_of_the_next_game_left_open(

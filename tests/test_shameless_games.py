@@ -75,17 +75,6 @@ async def test_series_first_seen_at_a_later_game_is_still_announced_once(guild, 
     assert "Les Chauves" in sent[0]["embed"].title
 
 
-async def test_unreachable_announce_channel_fails_so_the_event_is_retried(
-    guild, fake_bot, make_client, shameless_settings, post_event
-):
-    elsewhere = replace(shameless_settings, announce_channel_id=4242)  # salon supprimé / inaccessible
-    await load_games(fake_bot, elsewhere)
-
-    response = await post_event(await make_client(settings=elsewhere), game_started("g-1"))
-
-    assert response.status_code == 500
-
-
 async def test_series_announcement_survives_restart(guild, games, make_client, post_event, shameless_settings):
     await post_event(await make_client(), game_started("g-1", 1))
 

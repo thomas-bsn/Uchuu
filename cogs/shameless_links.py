@@ -12,6 +12,7 @@ from typing import Any
 import discord
 from discord.ext import commands
 
+from services.shameless_channels import post
 from services.shameless_client import RETRYABLE_STATUSES, ShamelessApiClient, ShamelessApiError, client_from_settings
 from services.shameless_events import EVENT_CAPTAIN_LINK, EVENT_SPECTATOR_LINK, ShamelessEvent, get_dispatcher
 from services.shameless_games_store import POST_CAPTAIN_LINK, POST_SPECTATOR_LINK, GamePostsStore
@@ -66,10 +67,8 @@ class ShamelessLinks(commands.Cog):
         key = str(event.data.get("series_id") or event.event_id)
         if await asyncio.to_thread(self.posts.is_posted, POST_SPECTATOR_LINK, key):
             return
-        # salon introuvable ou Discord injoignable -> exception, Shameless retente
-        channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
-        await channel.send(f"👀 La draft se suit en direct ici : {url}")
-        await asyncio.to_thread(self.posts.claim, POST_SPECTATOR_LINK, key)
+        if await post(self.bot, channel_id, "lien spectateur", f"👀 La draft se suit en direct ici : {url}"):
+            await asyncio.to_thread(self.posts.claim, POST_SPECTATOR_LINK, key)
 
     # =========================
     # HELPERS

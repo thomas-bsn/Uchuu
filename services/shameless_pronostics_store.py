@@ -111,6 +111,12 @@ class PronosticsStore(SqliteStore):
             )
             return cur.rowcount == 1
 
+    def release_result(self, game_id: int, title: str) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "DELETE FROM shameless_pronostics_announcements WHERE game_id = ? AND title = ?", (game_id, title)
+            )
+
     def mark_pending(self, game_id: int, series_id: int | None, game_number: int | None) -> None:
         with self._conn() as conn:
             conn.execute(

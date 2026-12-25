@@ -16,6 +16,7 @@ from typing import Any
 
 from discord.ext import commands
 
+from services.shameless_channels import post
 from services.shameless_client import ShamelessApiClient, ShamelessApiError, client_from_settings
 from services.shameless_events import EVENT_GAME_COMPLETED, EVENT_GAME_STARTED, ShamelessEvent, get_dispatcher
 from services.shameless_games_store import POST_GAME_RECAP, POST_SERIES_ANNOUNCE, GameAttendanceStore, GamePostsStore
@@ -159,23 +160,16 @@ class ShamelessGames(commands.Cog):
     async def _post_once(self, kind: str, key: str, build_embed) -> None:
         if not self.settings.announces_enabled or self.settings.announce_channel_id is None:
             return  # coupé ou sans salon : les présences et leur transmission continuent
-        # salon résolu AVANT la réservation : introuvable / inaccessible -> exception, l'event
-        # n'est pas marqué traité et Shameless retente
-        channel = await self._announce_channel()
         if not await asyncio.to_thread(self.posts.claim, kind, key):
             return
+        posted = False
         try:
-            await channel.send(embed=build_embed())
-        except BaseException:
-            # pas publié (erreur ou timeout du handler) -> on libère pour que le retry republie.
-            # shield : la libération va au bout même si on est annulé.
-            await asyncio.shield(asyncio.to_thread(self.posts.release, kind, key))
-            raise
-
-    async def _announce_channel(self):
-        channel_id = self.settings.announce_channel_id
-        # pas dans le cache -> fetch ; s'il lève, le webhook répond 500 et Shameless retente
-        return self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
+            posted = await post(self.bot, self.settings.announce_channel_id, "message d'annonce", embed=build_embed())
+        finally:
+            if not posted:
+                # erreur, timeout ou salon perdu -> on libère pour qu'un prochain essai publie.
+                # shield : la libération va au bout même si on est annulé.
+                await asyncio.shield(asyncio.to_thread(self.posts.release, kind, key))
 
 
 async def setup(bot):

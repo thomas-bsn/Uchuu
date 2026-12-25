@@ -91,7 +91,7 @@ async def test_member_already_in_their_team_voice_is_not_moved_again(voice_serve
     assert already_there.moves == []
 
 
-async def test_missing_team_voice_disconnects_nobody_and_asks_for_a_retry(
+async def test_missing_team_voice_disconnects_nobody_and_is_skipped(
     fake_bot, shameless_settings, make_client, post_event
 ):
     guild = fake_bot.add_guild(shameless_settings.guild_id)
@@ -104,15 +104,9 @@ async def test_missing_team_voice_disconnects_nobody_and_asks_for_a_retry(
 
     response = await post_event(await make_client(), event)
 
-    assert response.status_code == 500
+    assert response.json()["status"] == "processed"
     assert a1.moves == [] and b1.moves == []
     assert b1.voice.channel is shared
-
-    # salon recréé -> le retry de Shameless (même event_id) passe
-    guild.add_voice_channel(TEAM2)
-    retry = await post_event(await make_client(), event)
-    assert retry.json()["status"] == "processed"
-    assert a1.moves == [TEAM1] and b1.moves == [TEAM2]
 
 
 async def test_replayed_teams_formed_does_not_move_members_again(voice_server, client, post_event):

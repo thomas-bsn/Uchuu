@@ -157,19 +157,6 @@ async def test_without_its_own_channel_the_spectator_link_goes_to_the_announceme
     assert SPECTATOR_URL in guild.get_channel(ANNOUNCE).sent[0]["content"]
 
 
-async def test_an_unreachable_channel_is_left_to_a_retry(shameless_settings, make_client, post_event):
-    bot = FakeBot()
-    await load_links(bot, shameless_settings)
-    client = await make_client(bot)
-    event = spectator_link()
-    assert (await post_event(client, event)).status_code == 500
-
-    channel = bot.add_guild(1).add_text_channel(ANNOUNCE)
-
-    assert (await post_event(client, event)).json()["status"] == "processed"
-    assert len(channel.sent) == 1
-
-
 async def test_nothing_is_posted_without_url_or_without_channel(
     links, guild, shameless_settings, client, post_event
 ):
