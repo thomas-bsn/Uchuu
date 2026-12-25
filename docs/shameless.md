@@ -1,6 +1,40 @@
 # Intégration Shameless — guide opérateur
 
-Une Instance Shameless par déploiement du bot. Toute la config passe par l'env (`SHAMELESS_*`, voir `.env.example`), lue une seule fois au démarrage par `bot_settings.BotSettings.from_env` dans la sous-section `settings.shameless` (config générale du bot : `docs/configuration.md`) ; aucun ID communautaire ni secret n'est commité.
+Une Instance Shameless par déploiement du bot. La liaison, le serveur, les salons et les interrupteurs se règlent sur la page **Shameless** de `/admin`, sans redémarrer. Les variables `SHAMELESS_*` (voir `.env.example`) donnent les valeurs de départ, lues au démarrage par `bot_settings.BotSettings.from_env` dans la sous-section `settings.shameless` (config générale du bot : `docs/configuration.md`) ; aucun ID communautaire ni secret n'est commité.
+
+## Liaison par code
+
+1. Dans Shameless, Admin > Bot : créer un code (valable 10 minutes, une seule fois).
+2. Sur `https://<hôte public du bot>/admin`, page **Shameless** : coller le code, puis **Lier**.
+
+Le bot appelle `POST {api}/liaison-bot` avec le code et l'adresse de la page, et reçoit trois clés neuves. Elles remplacent tout de suite `SHAMELESS_API_URL`, `SHAMELESS_WEB_URL`, `SHAMELESS_BOT_API_KEY`, `SHAMELESS_WEBHOOK_SECRET` et `SHAMELESS_BOT_TO_API_KEY`. Si l'échange échoue, la liaison précédente reste en place.
+
+- L'adresse contenue dans le code doit être en `https://` (`http://` accepté pour `localhost` ou une IP de réseau privé). Aucune redirection n'est suivie.
+- Les clés sont dans `SHAMELESS_DB_PATH`, en clair comme dans un `.env` : protégez ce fichier et ses sauvegardes. Elles ne sont jamais renvoyées au navigateur.
+
+## Réglages à chaud
+
+Page **Shameless** de `/admin` : serveur, vocaux des équipes, salons et un interrupteur par fonction. Le bot vérifie que chaque salon existe, sur le bon serveur et du bon type. Un réglage enregistré est gardé dans `SHAMELESS_DB_PATH` et passe avant sa variable `SHAMELESS_*`, même après un redémarrage. La durée du vote reste une variable : elle doit suivre celle de Shameless.
+
+Une fonction coupée ou sans salon ne fait rien et n'échoue pas : l'event est acquitté et les autres fonctions continuent. Un salon choisi mais introuvable ou inaccessible reste une panne (`500`, Shameless retente). Un vote coupé avant sa clôture refuse les bulletins et n'annonce pas ses résultats.
+
+## Santé
+
+`GET /internal/shameless/health`, avec `Authorization: Bearer <clé API -> bot>` et les en-têtes de signature des webhooks calculés sur un corps vide. `401` si la clé est fausse, sinon toujours `200`, même si le bot n'est pas encore connecté :
+
+```json
+{
+  "discord": { "connected": true, "latency_ms": 42 },
+  "guild": { "id": "…", "name": "…" },
+  "webhook_signature_ok": true,
+  "api": { "ok": false, "error": "Shameless est injoignable." },
+  "features": [{ "key": "votes", "label": "…", "enabled": true, "channel": { "id": "…", "name": "votes" },
+                 "ok": false, "problem": "votes, permissions manquantes : Intégrer des liens." }]
+}
+```
+
+- `api` vient d'un appel à `GET {api}/bot/sante` (5 s max).
+- `features` : `moves`, `links`, `announces`, `votes`, `pronostics`, `clips`. Une fonction coupée est `ok`. Pour `moves`, `channel` est le vocal de l'Équipe A et `problem` parle des deux vocaux.
 
 ## Variables d'environnement
 
@@ -28,7 +62,7 @@ Une Instance Shameless par déploiement du bot. Toute la config passe par l'env 
 
 Sens des appels : l'API Shameless appelle le bot (candidats vocaux, webhooks), et **le bot appelle aussi l'API** sur les routes `/bot/…` (présences des Spectateurs, votes MVP/DOFD, puis pronostics et clips en Phase 2) avec `Authorization: Bearer <SHAMELESS_BOT_TO_API_KEY>` et `SHAMELESS_API_URL`. Le bot n'a pas le credential inverse (`SHAMELESS_BOT_API_KEY`) dans ce sens : les deux clés sont distinctes. `SHAMELESS_WEB_URL` ne sert qu'à construire des liens affichés dans Discord.
 
-Credentials : générez des valeurs aléatoires longues (par ex. `openssl rand -hex 32`), stockez-les dans l'env du bot et dans celle de l'API. Rotation = changer les deux env puis redémarrer, aucun changement de code.
+Credentials : générez des valeurs aléatoires longues (par ex. `openssl rand -hex 32`), stockez-les dans l'env du bot et dans celle de l'API. Rotation = refaire une liaison par code, ou changer les deux env puis redémarrer si le bot n'a jamais été lié par code.
 
 ## Candidats vocaux (Picker)
 
@@ -114,7 +148,8 @@ Shameless envoie `teams_formed` quand le Picker valide les Teams et la Série, a
 - Mapping unique (`services.shameless_payloads.team_voice_ids`) : Team A va dans `SHAMELESS_TEAM1_VOICE_ID`, Team B dans `SHAMELESS_TEAM2_VOICE_ID`, pour toute la Série et quel que soit le côté bleu/rouge.
 - Sont déplacés uniquement les Joueurs dont le `discord_id` est fourni (string, snowflake) et qui sont connectés à un vocal du serveur. Les Joueurs sans lien Discord, les membres hors vocal et les Spectateurs ne bougent pas.
 - Un membre déjà dans son vocal d'équipe n'est pas redéplacé. Si un move échoue (permissions, membre parti), l'erreur est loguée et les autres moves continuent.
-- Si le serveur ou un vocal d'équipe est introuvable, le bot ne déplace personne et répond `500` : Shameless retente avec le même `event_id`.
+- Fonction coupée, serveur ou vocal d'équipe non réglé : personne ne bouge, l'event est acquitté.
+- Si le serveur ou un vocal d'équipe réglé est introuvable, le bot ne déplace personne et répond `500` : Shameless retente avec le même `event_id`.
 - Payload mal formé (Team absente, `players` null ou pas une liste, `discord_id` invalide) : la partie invalide est ignorée et loguée, le reste est traité et l'event est acquitté `processed`. Un retry ne réparerait jamais le payload, donc pas de boucle de `500`.
 - Un seul move par Série : `game_started` / `game_completed` ne déplacent personne. Les joueurs vont où ils veulent entre les Games et rejoignent leur vocal d'équipe quand ils veulent.
 - Permissions Discord requises sur les salons Team 1 et Team 2 : **View Channel**, **Connect** et **Move Members** (Discord exige que le bot puisse voir et rejoindre le salon cible pour y déplacer quelqu'un).
@@ -134,7 +169,7 @@ Cog `cogs.shameless_links`. Un lien de draft est un secret : il n'apparaît dans
 
 ## Annonces, récaps et présences par Game (`game_started` / `game_completed`)
 
-Cog `cogs.shameless_games`. Messages publiés dans `SHAMELESS_ANNOUNCE_CHANNEL_ID`. Si la variable est absente ou si le salon est introuvable / inaccessible, le handler échoue (`500`) : l'event n'est pas marqué traité et le retry de Shameless publie une fois la config corrigée.
+Cog `cogs.shameless_games`. Messages publiés dans `SHAMELESS_ANNOUNCE_CHANNEL_ID`. Sans salon ou annonces coupées, rien n'est publié mais les présences sont suivies. Si le salon est introuvable / inaccessible, le handler échoue (`500`) : l'event n'est pas marqué traité et le retry de Shameless publie une fois la config corrigée.
 
 Teams au même format que `teams_formed` (`team_a` / `team_b`) ; `winner` et `series_score` utilisent `A` / `B`.
 
@@ -185,7 +220,7 @@ Snapshot `game_completed` attendu (stats joueur = contrat Shameless #52) :
 
 Avant chaque Game, les Spectateurs pronostiquent l'équipe gagnante, le MVP et le DOFD ; après la Game, le bot annonce les bonnes réponses. **Aucun point, aucun classement, aucun titre Doyen** n'est attribué : les pronostics sont seulement listés.
 
-Cog `cogs.shameless_pronostics`. Désactivé si `SHAMELESS_PRONOSTICS_CHANNEL_ID` est absent (aucun appel à l'API). Le dispatcher webhook chaîne plusieurs handlers par type d'event (`services.shameless_events.ShamelessEventDispatcher`) : #16 observe `teams_formed`, `game_started` et `game_completed` **sans remplacer** ceux de #4/#5.
+Cog `cogs.shameless_pronostics`. Désactivé si la fonction est coupée ou sans salon (aucun appel à l'API). Le dispatcher webhook chaîne plusieurs handlers par type d'event (`services.shameless_events.ShamelessEventDispatcher`) : #16 observe `teams_formed`, `game_started` et `game_completed` **sans remplacer** ceux de #4/#5.
 
 Cycle :
 
@@ -212,7 +247,7 @@ Lecteur côté bot pour les tests : `ShamelessApiClient.get_series_pronostics` /
 
 ## Vote MVP / DOFD (`PUT` et `GET /bot/games/{id}/votes`)
 
-Cog `cogs.shameless_votes`. À `game_completed`, le bot lit le contexte de la Game (`GET /bot/games/{id}`) — source de vérité des dix Joueurs, du statut et de `completedAt` — puis propose le bulletin MVP/DOFD dans `SHAMELESS_VOTE_CHANNEL_ID` (deux menus + un bouton « Valider mon bulletin »). Si le salon est absent ou introuvable, ou si le contexte est momentanément indisponible, le handler échoue (`500`) et Shameless retente ; une Game inconnue (`404`) est acquittée.
+Cog `cogs.shameless_votes`. À `game_completed`, le bot lit le contexte de la Game (`GET /bot/games/{id}`) — source de vérité des dix Joueurs, du statut et de `completedAt` — puis propose le bulletin MVP/DOFD dans `SHAMELESS_VOTE_CHANNEL_ID` (deux menus + un bouton « Valider mon bulletin »). Votes coupés ou sans salon : rien n'est proposé, l'event est acquitté. Si le salon est introuvable, ou si le contexte est momentanément indisponible, le handler échoue (`500`) et Shameless retente ; une Game inconnue (`404`) est acquittée.
 
 - **Éligibilité** : c'est l'API qui décide. Les dix Joueurs de la Game (via leur compte Discord lié) et les Spectateurs transmis à la clôture par #14 peuvent voter ; les autres reçoivent le refus de l'API (`400`), affiché en éphémère au votant. Aucune liste d'éligibilité n'est recopiée côté bot.
 - **Bulletin** : un seul choix par titre (`MVP`, `GROSSE MERDE`, le `dofd` de l'API) ; l'un ou l'autre (ou les deux) peut être omis. Chaque validation envoie `PUT /bot/games/{id}/votes` avec `{"votantDiscordId", "mvpPlayerId", "dofdPlayerId"}` (`null` pour un titre omis ; deux `null` retirent le bulletin). Un même votant remplace donc son bulletin autant de fois qu'il veut.
@@ -236,7 +271,7 @@ Cog `cogs.shameless_clips`. Chaque vidéo publiée dans `SHAMELESS_CLIPS_CHANNEL
   - panne (réseau, `5xx`, `401`, `429`) ou config (`SHAMELESS_API_URL`, `SHAMELESS_BOT_TO_API_KEY`) absente après épuisement des rejeux : l'auteur est invité à **réessayer plus tard** (pas à republier, ce qui créerait un nouvel `attachmentId`).
 - **Rattachement** : le bot n'attache jamais un clip à une Game lui-même. Il lit la réponse de l'API (`clipId`, `gameId`, `rattachement`) : l'API n'attache automatiquement que si une **Game unique est plausible** (jour de publication, heure de la Game, ADR 0014) ; sinon le clip reste à rattacher à la main depuis le site.
 - **Dépôt confirmé** : une réponse `2xx` (201, ou 200 au rejeu) vaut confirmation. Le succès est tracé dans les logs (`clipId`, `gameId`, `rattachement`) et le bot n'écrit rien dans Discord. La clé `SHAMELESS_BOT_TO_API_KEY` n'apparaît jamais dans Discord ni dans un log.
-- Salon non configuré (`SHAMELESS_CLIPS_CHANNEL_ID` vide) : le dépôt des clips est simplement désactivé, le bot démarre normalement.
+- Clips coupés ou salon non configuré (`SHAMELESS_CLIPS_CHANNEL_ID` vide) : le dépôt des clips est simplement désactivé, le bot démarre normalement.
 - Les messages du bot lui-même et ceux publiés hors du salon configuré sont ignorés.
 
 Lecture côté bot pour les tests : `ShamelessApiClient.post_clip(...)` (`services/shameless_client.py`) et `services.shameless_clips.video_of` (types et taille).

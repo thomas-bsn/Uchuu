@@ -52,6 +52,7 @@ input:not([type=checkbox]), select, textarea { width: 100%; min-height: 42px; pa
 [role=switch]:disabled { opacity: .6; }
 .badge { flex: none; padding: 3px 10px; border-radius: 20px; background: var(--hover); color: var(--muted); font-size: 13px; font-weight: 600; }
 .badge.on { background: color-mix(in srgb, var(--up) 14%, transparent); color: var(--up); }
+.badge.bad { background: color-mix(in srgb, var(--down) 14%, transparent); color: var(--down); }
 .icon { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; overflow: hidden; background: #4f46e5; color: #fff; font-weight: 700; }
 .icon svg { width: 22px; height: 22px; }
 .icon.status { background: #0f766e; }
@@ -92,7 +93,7 @@ nav a[aria-current] { color: #fff; font-weight: 600; }
 nav svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 main { width: 100%; max-width: 1240px; padding: 32px 40px 80px; }
 .view { display: none; }
-body[data-view=accueil] #page-accueil, body[data-view=modules] #page-modules, body[data-view=commandes] #page-commandes, body[data-view=journal] #page-journal, body[data-view=reglages] #page-reglages, body[data-view=serveur] #page-serveur { display: grid; gap: 24px; }
+body[data-view=accueil] #page-accueil, body[data-view=modules] #page-modules, body[data-view=shameless] #page-shameless, body[data-view=commandes] #page-commandes, body[data-view=journal] #page-journal, body[data-view=reglages] #page-reglages, body[data-view=serveur] #page-serveur { display: grid; gap: 24px; }
 .stack { display: grid; gap: 16px; align-content: start; }
 .title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; }
 
@@ -171,11 +172,11 @@ th, td { padding: 6px 0; border-top: 1px solid var(--border); text-align: left; 
 th:last-child, td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
 
 /* Page d'un serveur */
-#guild-santa, #message-form { display: grid; gap: 14px; justify-items: stretch; }
+#guild-santa, #message-form, .fields { display: grid; gap: 14px; justify-items: stretch; }
 #guild-santa .btn { justify-self: start; }
-#message-form label { font-size: 14px; font-weight: 600; }
-#message-form :is(select, textarea) { display: block; margin-top: 6px; font-weight: 400; }
-#message-form .btn { justify-self: end; }
+:is(#message-form, .fields) label:not(.module) { font-size: 14px; font-weight: 600; }
+:is(#message-form, .fields) :is(select, textarea, input:not([type=checkbox])) { display: block; margin-top: 6px; font-weight: 400; }
+:is(#message-form, .fields) .btn { justify-self: end; }
 textarea { padding: 10px 12px; resize: vertical; }
 #voice { margin-top: 10px; }
 .channel + .channel { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
@@ -183,6 +184,14 @@ textarea { padding: 10px 12px; resize: vertical; }
 .channel ul { display: flex; flex-wrap: wrap; gap: 10px 18px; margin-top: 8px; }
 .channel li { display: flex; align-items: center; gap: 8px; }
 .channel img { width: 32px; height: 32px; border: 2px solid var(--glass); border-radius: 50%; outline: 2px solid var(--up); background: var(--hover); }
+
+/* Page Shameless */
+.fields h2 .badge { margin-left: auto; }
+.fields .muted { overflow-wrap: anywhere; }
+.features li { display: grid; gap: 12px; padding: 16px 0; border-top: 1px solid var(--border); }
+.features strong { font-size: 16px; }
+.features .module { font-size: 14px; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
 
 /* Journal */
 .log { margin: 10px -10px -8px; }
@@ -247,8 +256,8 @@ dialog p { margin: 8px 0 24px; }
   .brand strong { font-size: 17px; }
   #marker { display: none; }
   nav a[aria-current] { background: #4f46e5; }
-  nav { position: fixed; z-index: 4; inset: auto 0 0; grid-template-columns: repeat(5, 1fr); margin: 0; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--card); }
-  nav a { flex-direction: column; justify-content: center; gap: 3px; min-height: 52px; padding: 0; font-size: 12px; }
+  nav { position: fixed; z-index: 4; inset: auto 0 0; grid-template-columns: repeat(6, 1fr); margin: 0; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--card); }
+  nav a { flex-direction: column; justify-content: center; gap: 3px; min-height: 52px; padding: 0; font-size: 11px; }
   .app main { padding: 24px 16px 40px; }
   .side-guilds { display: none; }
   .hero { padding: 18px; }

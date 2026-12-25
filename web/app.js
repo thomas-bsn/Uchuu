@@ -1,6 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const REFRESH_MS = 15000;
-const VIEWS = ["accueil", "modules", "commandes", "journal", "reglages", "serveur"];
+const VIEWS = ["accueil", "modules", "shameless", "commandes", "journal", "reglages", "serveur"];
 const DAYS = 14;
 const LEVELS = { INFO: "", WARNING: "Alerte", ERROR: "Erreur", CRITICAL: "Erreur" };
 const GROUPS = { santa: "Secret Santa", troll: "Troll" };
@@ -296,15 +296,88 @@ function renderSanta(guild, santa) {
   card.querySelector("details").open = Boolean(wasOpen);
 }
 
+/* Page Shameless */
+
+// Interrupteur, titre, description, puis les salons : [réglage, libellé, type, choix vide]
+const FEATURES = [
+  ["moves_enabled", "Déplacements vocaux", "Place chaque joueur dans le vocal de son équipe.",
+    [["team1_voice_id", "Équipe A", "voice"], ["team2_voice_id", "Équipe B", "voice"]]],
+  ["links_enabled", "Liens de draft", "En MP aux Capitaines, et dans un salon pour les spectateurs.",
+    [["spectator_channel_id", "Salon du lien spectateur", "text", "Le même que les annonces"]]],
+  ["announces_enabled", "Annonces et récaps", "Annonce la Série, puis le récap de chaque game.",
+    [["announce_channel_id", "Salon", "text"]]],
+  ["votes_enabled", "Votes MVP / GROSSE MERDE", "Ouvre le vote à la fin de chaque game.",
+    [["vote_channel_id", "Salon", "text"]]],
+  ["pronostics_enabled", "Pronostics", "Fait pronostiquer les spectateurs avant chaque game.",
+    [["pronostics_channel_id", "Salon", "text"]]],
+  ["clips_enabled", "Clips", "Envoie sur Shameless les vidéos postées dans le salon.",
+    [["clips_channel_id", "Salon", "text"]]],
+];
+
+function fillSelect(select, items, value, empty, lost) {
+  select.replaceChildren(el("option", { value: "", textContent: empty }),
+    ...items.map((item) => el("option", { value: item.id, textContent: item.name })));
+  // Supprimé sur Discord : le montrer plutôt que d'afficher « Aucun »
+  if (value && !items.some((item) => item.id === value)) select.append(el("option", { value, textContent: lost }));
+  select.value = value ?? "";
+}
+
+function fillChannels(guilds, settings) {
+  const guild = guilds.find((g) => g.id === $("shameless-guild").value);
+  for (const [, , , channels] of FEATURES) {
+    for (const [name, , kind, empty] of channels) {
+      const items = (guild?.[kind] ?? []).map((c) => ({ id: c.id, name: kind === "text" ? `#${c.name}` : c.name }));
+      fillSelect($("shameless-form").elements[name], items, settings[name], empty ?? "Aucun", "Salon introuvable");
+    }
+  }
+}
+
+function renderShamelessForm({ guilds, settings }) {
+  // Ni pendant une saisie, ni sans changement : le choix en cours serait perdu
+  const form = $("shameless-form");
+  const key = JSON.stringify([guilds, settings]);
+  if (form.dataset.dirty || form.dataset.key === key) return;
+  form.dataset.key = key;
+  fillSelect($("shameless-guild"), guilds, settings.guild_id, "Aucun", "Serveur introuvable");
+  $("shameless-guild").onchange = () => fillChannels(guilds, {});
+  $("shameless-features").replaceChildren(...FEATURES.map(([toggle, title, text, channels]) => el("li", {},
+    el("label", { className: "module" }, el("span", {}, el("strong", { textContent: title }), text),
+      el("input", { type: "checkbox", role: "switch", name: toggle, checked: settings[toggle] })),
+    el("div", { className: "pair" },
+      ...channels.map(([name, label]) => el("label", {}, label, el("select", { name })))))));
+  fillChannels(guilds, settings);
+}
+
+function renderShamelessHealth({ discord, guild, api, features }) {
+  const row = (name, ok, text, label) => el("li", {},
+    el("div", {}, name, text ? el("small", { textContent: text }) : ""),
+    el("span", { className: ok ? "badge on" : ok === null ? "badge" : "badge bad", textContent: label ?? (ok ? "OK" : "À régler") }));
+  $("shameless-health").replaceChildren(
+    row("Discord", discord.connected, guild ? `Serveur ${guild.name}` : discord.connected ? "Aucun serveur" : "Pas connecté"),
+    row("Shameless", api.ok, api.error),
+    ...features.map((f) => (f.enabled ? row(f.label, f.ok, f.problem ?? (f.channel && f.key !== "moves" ? `#${f.channel.name}` : "")) : row(f.label, null, "", "Coupé"))));
+}
+
+async function renderShameless() {
+  if (document.body.dataset.view !== "shameless") return;
+  try {
+    const page = await call("GET", "/api/shameless");
+    $("link-badge").className = page.linked ? "badge on" : "badge";
+    $("link-badge").textContent = page.linked ? "Lié" : "Pas lié";
+    $("link-text").textContent = page.linked
+      ? `Uchuu parle avec ${page.web_url ?? "Shameless"}. Un nouveau code remplace cette liaison.`
+      : "Crée un code dans Shameless, Admin > Bot, puis colle-le ici. Il est valable 10 minutes.";
+    renderShamelessForm(page);
+    renderShamelessHealth(await call("GET", "/api/shameless/health"));
+  } catch (error) {
+    notify(error.message, true);
+  }
+}
+
 /* Autres pages */
 
 function renderModules() {
   document.querySelectorAll("[data-toggle]").forEach((input) => { input.checked = state[input.dataset.toggle].enabled; });
-  const home = state.guilds.find((guild) => guild.shameless);
-  $("shameless-where").textContent = home ? `Tourne sur le serveur ${home.name}. Se règle sur Forgeyard.` : "Se règle sur Forgeyard.";
-  $("shameless").replaceChildren(...state.shameless.map((module) => el("li", {},
-    el("div", {}, module.name, module.active ? "" : el("small", {}, "Renseigne ", el("code", { textContent: module.setting }), " pour l'activer")),
-    el("span", { className: module.active ? "badge on" : "badge", textContent: module.active ? "Actif" : "Éteint" }))));
   $("targets").replaceChildren(...state.troll.targets.map((target) => {
     const remove = el("button", { type: "button", className: "btn", textContent: "Retirer", ariaLabel: `Retirer ${target.name}` });
     remove.addEventListener("click", () => act(remove, `${target.name} n'est plus une target.`, "DELETE", `/api/targets/${target.id}`));
@@ -353,6 +426,7 @@ function render() {
   renderJournal();
   renderSettings();
   renderGuild();
+  renderShameless();
 }
 
 function markCurrent() {
@@ -373,6 +447,7 @@ function route() {
   markCurrent();
   scrollTo(0, 0);
   renderGuild();
+  renderShameless();
   playEntrance();
 }
 
@@ -392,6 +467,25 @@ $("message-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const body = { channel_id: $("message-channel").value, content: $("message-content").value };
   if (await act(event.submitter, "Message envoyé.", "POST", `/api/guilds/${event.target.dataset.guild}/messages`, body)) $("message-content").value = "";
+});
+$("link-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  // L'adresse vue par le navigateur : derrière le proxy, le bot ne connaît pas la sienne
+  const body = { code: $("link-code").value, bot_url: location.origin };
+  if (await act(event.submitter, "Uchuu est lié à Shameless.", "POST", "/api/shameless/liaison", body)) event.target.reset();
+});
+$("shameless-form").addEventListener("change", (event) => { event.currentTarget.dataset.dirty = "1"; });
+$("shameless-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const body = { guild_id: $("shameless-guild").value || null };
+  for (const [toggle, , , channels] of FEATURES) {
+    body[toggle] = form.elements[toggle].checked;
+    for (const [name] of channels) body[name] = form.elements[name].value || null;
+  }
+  if (!await act(event.submitter, "Réglages enregistrés.", "PUT", "/api/shameless", body)) return;
+  delete form.dataset.dirty;
+  renderShameless();
 });
 $("search").addEventListener("input", () => state && renderJournal());
 $("target-form").addEventListener("submit", async (event) => {

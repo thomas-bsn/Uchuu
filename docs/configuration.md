@@ -32,14 +32,14 @@ IDs Discord (clic droit > *Copier l'identifiant*, mode développeur activé).
 
 ## Page d'administration
 
-`https://<hôte public du bot>/admin` : serveurs (vocaux, envoi de message, Secret Santa, départ), modules, targets, commandes, journal, préfixe et statut Discord. Connexion avec `WEB_PASSWORD`, valable 30 jours ; changer le mot de passe déconnecte partout. La racine `/` y redirige. À n'ouvrir qu'en HTTPS. Le journal (500 dernières lignes) et le compte des commandes (14 jours, sans auteur ni argument) sont dans `SHAMELESS_DB_PATH`.
+`https://<hôte public du bot>/admin` : serveurs (vocaux, envoi de message, Secret Santa, départ), modules, Shameless (liaison, réglages, santé), targets, commandes, journal, préfixe et statut Discord. Connexion avec `WEB_PASSWORD`, valable 30 jours ; changer le mot de passe déconnecte partout. La racine `/` y redirige. À n'ouvrir qu'en HTTPS. Le journal (500 dernières lignes) et le compte des commandes (14 jours, sans auteur ni argument) sont dans `SHAMELESS_DB_PATH`.
 
 ## Shameless
 
-Variables `SHAMELESS_*`, toutes optionnelles : voir `docs/shameless.md`.
+Variables `SHAMELESS_*`, toutes optionnelles : valeurs de départ, les réglages faits sur `/admin` passent avant. Voir `docs/shameless.md`.
 
 ## Persistance
 
-Le volume Docker monté sur `/data` contient `shameless.sqlite3` (voir `docs/shameless.md`). Il doit survivre aux redéploiements (dédup Shameless).
+Le volume Docker monté sur `/data` contient `shameless.sqlite3` (voir `docs/shameless.md`). Il doit survivre aux redéploiements (dédup Shameless, réglages et clés de la liaison).
 
 Le système de vote (admission Invité → Membre, promotion Confiance) a été retiré : les variables `GUILD_ID`, `ROLE_*`, `CHANNEL_VALIDATION_ID`, `*_VOTE_*`, `CONFIANCE_*` et `VOTES_DB_PATH` ne sont plus lues et peuvent être supprimées de votre `.env`. Un ancien fichier `/data/votes.sqlite3` n'est plus utilisé et peut être effacé.

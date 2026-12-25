@@ -16,6 +16,7 @@
     <symbol id="i-gift" viewBox="0 0 24 24"><path d="M4 11h16v9H4zM3 7h18v4H3zM12 7v13M12 7c-2-5-7-4-5 0M12 7c2-5 7-4 5 0"/></symbol>
     <symbol id="i-laugh" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 14c1.5 3 6.500 3 8 0zM8 9l2 1M16 9l-2 1"/></symbol>
     <symbol id="i-cup" viewBox="0 0 24 24"><path d="M8 4h8v6a4 4 0 0 1-8 0zM8 6H4c0 4 2 5 4 5M16 6h4c0 4-2 5-4 5M12 14v6M8 20h8"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/></symbol>
     <symbol id="i-voice" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6M18.500 6.500a8 8 0 0 1 0 11"/></symbol>
     <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3L10 14M21 3l-7 18-4-7-7-4z"/></symbol>
     <symbol id="i-hash" viewBox="0 0 24 24"><path d="M9 4L7 20M17 4l-2 16M4 9h16M3 15h16"/></symbol>
@@ -34,6 +35,7 @@
       <span id="marker" aria-hidden="true" hidden></span>
       <a href="#accueil"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>Accueil</a>
       <a href="#modules"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Modules</a>
+      <a href="#shameless"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-cup"/></svg>Shameless</a>
       <a href="#commandes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7l5 5-5 5M12 18h7"/></svg>Commandes</a>
       <a href="#journal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>Journal</a>
       <a href="#reglages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg>Réglages</a>
@@ -105,10 +107,6 @@
               <input type="checkbox" role="switch" data-toggle="santa">
             </label>
           </section>
-          <section class="card">
-            <div class="module"><span class="icon shameless"><svg aria-hidden="true"><use href="#i-cup"/></svg></span><span><strong>Shameless</strong><span id="shameless-where"></span></span></div>
-            <ul id="shameless" class="rows"></ul>
-          </section>
         </div>
         <section class="card">
           <label class="module">
@@ -122,6 +120,30 @@
             <button class="btn primary">Ajouter la target</button>
           </form>
         </section>
+      </div>
+    </section>
+
+    <section id="page-shameless" class="view">
+      <h1>Shameless</h1>
+      <div class="split">
+        <div class="stack">
+          <form id="link-form" class="card fields">
+            <h2><svg aria-hidden="true"><use href="#i-link"/></svg>Liaison<span id="link-badge" class="badge"></span></h2>
+            <p id="link-text" class="muted"></p>
+            <label>Code de liaison<input id="link-code" required maxlength="2000" autocomplete="off" spellcheck="false" placeholder="Colle le code ici"></label>
+            <button class="btn primary">Lier</button>
+          </form>
+          <section class="card">
+            <h2><svg aria-hidden="true"><use href="#i-pulse"/></svg>Santé</h2>
+            <ul id="shameless-health" class="rows"><li class="muted">Vérification…</li></ul>
+          </section>
+        </div>
+        <form id="shameless-form" class="card fields">
+          <h2><svg aria-hidden="true"><use href="#i-hash"/></svg>Réglages</h2>
+          <label>Serveur<select id="shameless-guild" name="guild_id"></select></label>
+          <ul id="shameless-features" class="features"></ul>
+          <button class="btn primary">Enregistrer</button>
+        </form>
       </div>
     </section>
 

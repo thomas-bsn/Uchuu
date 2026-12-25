@@ -18,7 +18,7 @@ ZOO, CLUB = 2**60 + 1, 2**60 + 2
 EVERYTHING = {
     "guild_id": str(ZOO), "team1_voice_id": "10", "team2_voice_id": "11", "announce_channel_id": "20",
     "vote_channel_id": "21", "pronostics_channel_id": None, "clips_channel_id": None, "spectator_channel_id": None,
-    "vote_duration_seconds": 900, "moves_enabled": True, "links_enabled": True, "announces_enabled": False,
+    "moves_enabled": True, "links_enabled": True, "announces_enabled": False,
     "votes_enabled": True, "pronostics_enabled": True, "clips_enabled": True,
 }
 
@@ -131,7 +131,7 @@ async def test_settings_apply_now_and_after_a_restart(admin, bot, guilds, shamel
     assert (await admin.put("/admin/api/shameless", json=EVERYTHING)).status_code == 204
 
     for settings in (bot.settings.shameless, await restarted_settings(shameless_db_path)):
-        assert (settings.guild_id, settings.team1_voice_id, settings.vote_duration_seconds) == (ZOO, 10, 900)
+        assert (settings.guild_id, settings.team1_voice_id) == (ZOO, 10)
         assert settings.pronostics_channel_id is None and settings.announces_enabled is False
         assert settings.bot_api_key == TEST_ENV["SHAMELESS_BOT_API_KEY"]  # pas lié depuis le site : variable gardée
 
@@ -160,12 +160,6 @@ async def test_a_wrong_channel_is_refused_and_changes_nothing(admin, bot, guilds
 
     assert response.status_code == 400 and reason in response.json()["detail"]
     assert bot.settings.shameless.vote_channel_id == before
-
-
-@pytest.mark.parametrize("seconds", [0, 59, 86401, "NaN"])
-async def test_an_absurd_vote_duration_is_refused(admin, guilds, seconds):  # noqa: F811
-    response = await admin.put("/admin/api/shameless", json={**EVERYTHING, "vote_duration_seconds": seconds})
-    assert response.status_code == 422
 
 
 async def test_the_page_needs_a_login(bot, admin):  # noqa: F811

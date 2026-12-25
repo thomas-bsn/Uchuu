@@ -143,7 +143,6 @@ class ShamelessForm(BaseModel):
     pronostics_channel_id: int | None
     clips_channel_id: int | None
     spectator_channel_id: int | None
-    vote_duration_seconds: int = Field(ge=60, le=86400)
     moves_enabled: bool
     links_enabled: bool
     announces_enabled: bool
