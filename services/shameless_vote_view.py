@@ -93,9 +93,9 @@ def bulletin_embed(game: dict[str, Any]) -> discord.Embed:
     """Bulletin MVP/DOFD : la composition, jamais un décompte."""
     players = players_of_context(game)
     embed = discord.Embed(
-        title=_clip(f"🗳️ {_game_label(game)} — MVP & DOFD", TITLE_MAX),
+        title=_clip(f"🗳️ {_game_label(game)} — MVP & GROSSE MERDE", TITLE_MAX),
         description=(
-            "Choisis le **MVP** et le **DOFD** avec les menus ci-dessous, puis valide ton bulletin.\n"
+            "Choisis le **MVP** et la **GROSSE MERDE** avec les menus ci-dessous, puis valide ton bulletin.\n"
             "Tu peux n'en choisir qu'un, ou t'abstenir : ton bulletin reste modifiable."
         ),
         color=GOLD,
@@ -136,7 +136,7 @@ def results_embed(results: dict[str, Any]) -> discord.Embed:
         title=_clip(f"🏆 Résultats des votes — Game {results.get('gameId')}", TITLE_MAX),
         color=GREEN,
     )
-    for field, label in (("mvp", "MVP"), ("dofd", "DOFD")):
+    for field, label in (("mvp", "MVP"), ("dofd", "GROSSE MERDE")):
         titre = results.get(field) if isinstance(results.get(field), dict) else {}
         value = _titre_line(titre)
         decompte = decompte_line(titre)
@@ -203,7 +203,7 @@ class BulletinDeVote(discord.ui.View):
         self.add_item(
             _ChoiceSelect(
                 custom_id=dofd_custom_id(game_id),
-                placeholder="DOFD de la Game",
+                placeholder="GROSSE MERDE de la Game",
                 options=options,
                 on_choice=self._choice_made("dofd"),
             )

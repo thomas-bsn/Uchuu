@@ -16,7 +16,7 @@ Une Instance Shameless par déploiement du bot. Toute la config passe par l'env 
 | `SHAMELESS_CLAIM_LEASE_SECONDS` | Durée de réservation d'un event en cours de traitement (défaut 120). Passé ce délai (crash, timeout), un retry le reprend. Doit rester supérieur au timeout handler. |
 | `SHAMELESS_DB_PATH` | Fichier SQLite local (dédup webhooks, présences). En Docker : `/data/shameless.sqlite3`. |
 | `SHAMELESS_TEAM1_VOICE_ID`, `SHAMELESS_TEAM2_VOICE_ID` | Salons vocaux Team 1 / Team 2 (moves d'équipe). Il n'y a pas de vocal commun configuré : l'ancienne `SHAMELESS_SHARED_VOICE_ID` n'est plus lue (ignorée si encore présente). |
-| `SHAMELESS_ANNOUNCE_CHANNEL_ID` | Salon texte des annonces et récaps. |
+| `SHAMELESS_ANNOUNCE_CHANNEL_ID` | Salon texte des annonces et récaps, et du lien spectateur sans salon à lui. |
 | `SHAMELESS_VOTE_CHANNEL_ID` | Salon texte des bulletins de vote MVP/DOFD (#15). |
 | `SHAMELESS_VOTE_DURATION_SECONDS` | Durée du vote après la fin de la Game (défaut 600 = 10 min). |
 | `SHAMELESS_PRONOSTICS_CHANNEL_ID` | Salon texte des bulletins de pronostics (#16). Vide : la fonctionnalité est désactivée (aucun bulletin publié, aucun appel à l'API). |
@@ -67,7 +67,7 @@ Enveloppe JSON (version 1) :
 {
   "version": 1,
   "event_id": "stable-unique-id",
-  "type": "teams_formed | game_started | game_completed",
+  "type": "teams_formed | captain_link | spectator_link | game_started | game_completed",
   "occurred_at": "2026-10-17T20:00:00Z",
   "data": { "...": "snapshot propre au type" }
 }
@@ -118,6 +118,19 @@ Shameless envoie `teams_formed` quand le Picker valide les Teams et la Série, a
 - Payload mal formé (Team absente, `players` null ou pas une liste, `discord_id` invalide) : la partie invalide est ignorée et loguée, le reste est traité et l'event est acquitté `processed`. Un retry ne réparerait jamais le payload, donc pas de boucle de `500`.
 - Un seul move par Série : `game_started` / `game_completed` ne déplacent personne. Les joueurs vont où ils veulent entre les Games et rejoignent leur vocal d'équipe quand ils veulent.
 - Permissions Discord requises sur les salons Team 1 et Team 2 : **View Channel**, **Connect** et **Move Members** (Discord exige que le bot puisse voir et rejoindre le salon cible pour y déplacer quelqu'un).
+
+## Liens de draft (`captain_link` / `spectator_link`)
+
+Cog `cogs.shameless_links`. Un lien de draft est un secret : il n'apparaît dans aucun log. Réglages `links_enabled` (coupé : rien ne part, et le bot répond `dm-echec` `autre` pour que l'organisateur envoie le lien) et `spectator_channel_id` (absent : salon d'annonce ; aucun des deux : rien n'est posté).
+
+```json
+{ "series_id": "7", "team": "A", "team_name": "Équipe A", "captain": { "name": "Zed Main", "discord_id": "101" }, "url": "https://…" }
+```
+
+- **`captain_link`** : `url` part en MP au Capitaine, puis le bot appelle `POST /bot/series/{id}/liens-capitaine/{A|B}/dm-envoye`, ou `…/dm-echec` avec `{"raison": "compte_non_lie" | "dm_ferme" | "autre"}`. `url` null : aucun MP, `dm-echec` avec `autre`.
+- **`spectator_link`** (`series_id`, `url`) : `url` est postée une seule fois par Série. `url` null : rien n'est posté.
+- Discord ou l'API injoignable : `500`, Shameless retente. Un MP déjà parti n'est pas renvoyé, seul le compte rendu est rejoué. Un refus définitif de l'API (`404` d'un Shameless sans `dm-envoye`, `409`) est acquitté.
+- L'envoi est noté juste après `send` : un crash à cet instant exact peut le doubler, jamais faire annoncer un MP qui n'est pas parti.
 
 ## Annonces, récaps et présences par Game (`game_started` / `game_completed`)
 
@@ -202,7 +215,7 @@ Lecteur côté bot pour les tests : `ShamelessApiClient.get_series_pronostics` /
 Cog `cogs.shameless_votes`. À `game_completed`, le bot lit le contexte de la Game (`GET /bot/games/{id}`) — source de vérité des dix Joueurs, du statut et de `completedAt` — puis propose le bulletin MVP/DOFD dans `SHAMELESS_VOTE_CHANNEL_ID` (deux menus + un bouton « Valider mon bulletin »). Si le salon est absent ou introuvable, ou si le contexte est momentanément indisponible, le handler échoue (`500`) et Shameless retente ; une Game inconnue (`404`) est acquittée.
 
 - **Éligibilité** : c'est l'API qui décide. Les dix Joueurs de la Game (via leur compte Discord lié) et les Spectateurs transmis à la clôture par #14 peuvent voter ; les autres reçoivent le refus de l'API (`400`), affiché en éphémère au votant. Aucune liste d'éligibilité n'est recopiée côté bot.
-- **Bulletin** : un seul choix par titre (`MVP`, `DOFD`) ; l'un ou l'autre (ou les deux) peut être omis. Chaque validation envoie `PUT /bot/games/{id}/votes` avec `{"votantDiscordId", "mvpPlayerId", "dofdPlayerId"}` (`null` pour un titre omis ; deux `null` retirent le bulletin). Un même votant remplace donc son bulletin autant de fois qu'il veut.
+- **Bulletin** : un seul choix par titre (`MVP`, `GROSSE MERDE`, le `dofd` de l'API) ; l'un ou l'autre (ou les deux) peut être omis. Chaque validation envoie `PUT /bot/games/{id}/votes` avec `{"votantDiscordId", "mvpPlayerId", "dofdPlayerId"}` (`null` pour un titre omis ; deux `null` retirent le bulletin). Un même votant remplace donc son bulletin autant de fois qu'il veut.
 - **Auto-vote** : le bot refuse de désigner le Joueur auquel le votant est lié, avant tout appel ; l'API le refuserait de toute façon (`400`).
 - **Erreurs API** : `400`/`409` (non éligible, Joueur hors de la Game, auto-vote, votes clos, fenêtre à venir…) sont affichés au votant avec le message de l'API. Panne réseau / `5xx` : le votant est invité à réessayer. La clé ne fuit jamais.
 - **Clôture** : dix minutes après `completedAt` (`SHAMELESS_VOTE_DURATION_SECONDS`), le bot relit `GET /bot/games/{id}/votes` et annonce les gagnants — **tous** les Joueurs à égalité sont reconnus. Avant la clôture, aucun décompte ni gagnant n'est lu ni affiché (l'API les masque de toute façon).

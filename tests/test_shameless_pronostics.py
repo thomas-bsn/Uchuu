@@ -411,7 +411,7 @@ async def test_the_winner_answer_is_announced_as_soon_as_the_game_completes(
     text = embed_text(winner[0]["embed"])
     assert "Team A" in text and "Alice" in text and "Bob" not in text  # seul Alice a vu juste
     assert result_embeds(channel, "MVP") == []  # pas encore connu
-    assert result_embeds(channel, "DOFD") == []
+    assert result_embeds(channel, "GROSSE MERDE") == []
     assert any("Game 2" in (m["embed"].title or "") for m in channel.sent)  # Game suivante proposée
 
 
@@ -427,7 +427,7 @@ async def test_mvp_and_dofd_are_announced_separately_once_the_votes_close(
     await cog.reconcile_pronostics()
 
     mvp = result_embeds(channel, "MVP")
-    dofd = result_embeds(channel, "DOFD")
+    dofd = result_embeds(channel, "GROSSE MERDE")
     assert len(mvp) == 1 and len(dofd) == 1  # deux annonces distinctes
     mvp_text = embed_text(mvp[0]["embed"])
     dofd_text = embed_text(dofd[0]["embed"])
@@ -549,4 +549,4 @@ async def test_a_restart_announces_the_results_that_became_available_while_the_b
     await load_pronostics(rebooted, settings, api=api_client(fake_api))
 
     assert len(result_embeds(channel, "MVP")) == 1
-    assert len(result_embeds(channel, "DOFD")) == 1
+    assert len(result_embeds(channel, "GROSSE MERDE")) == 1

@@ -9,9 +9,11 @@ import time
 
 from services.sqlite_store import SqliteStore
 
-# Types de messages publiés (clé = series_id / game_id)
+# Types de messages publiés (clé = series_id / game_id ; lien capitaine : Série, Équipe et Capitaine)
 POST_SERIES_ANNOUNCE = "series_announce"
 POST_GAME_RECAP = "game_recap"
+POST_CAPTAIN_LINK = "captain_link"
+POST_SPECTATOR_LINK = "spectator_link"
 
 
 class GamePostsStore(SqliteStore):
@@ -21,7 +23,7 @@ class GamePostsStore(SqliteStore):
     SCHEMA = (
         """
         CREATE TABLE IF NOT EXISTS shameless_game_posts (
-            kind      TEXT NOT NULL,  -- POST_SERIES_ANNOUNCE | POST_GAME_RECAP
+            kind      TEXT NOT NULL,  -- POST_*
             key       TEXT NOT NULL,  -- series_id | game_id
             posted_at REAL NOT NULL,
             PRIMARY KEY (kind, key)
@@ -36,6 +38,11 @@ class GamePostsStore(SqliteStore):
                 (kind, key, time.time()),
             )
             return cur.rowcount == 1
+
+    def is_posted(self, kind: str, key: str) -> bool:
+        with self._conn() as conn:
+            row = conn.execute("SELECT 1 FROM shameless_game_posts WHERE kind = ? AND key = ?", (kind, key)).fetchone()
+        return row is not None
 
     def release(self, kind: str, key: str) -> None:
         with self._conn() as conn:

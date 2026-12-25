@@ -75,6 +75,17 @@ class ShamelessApiClient:
             json={"discordIds": sorted(set(discord_ids))},
         )
 
+    async def post_dm_envoye(self, series_id: int, equipe: str) -> None:
+        """`POST /bot/series/{id}/liens-capitaine/{A|B}/dm-envoye` : le Capitaine a son lien."""
+        await self._request("POST", f"/bot/series/{series_id}/liens-capitaine/{equipe}/dm-envoye")
+
+    async def post_dm_echec(self, series_id: int, equipe: str, raison: str) -> None:
+        """`POST /bot/series/{id}/liens-capitaine/{A|B}/dm-echec` : le lien n'est pas parti
+        (`compte_non_lie`, `dm_ferme` ou `autre`)."""
+        await self._request(
+            "POST", f"/bot/series/{series_id}/liens-capitaine/{equipe}/dm-echec", json={"raison": raison}
+        )
+
     async def get_series_pronostics(self, series_id: int) -> dict[str, Any]:
         """`GET /bot/series/{id}/pronostics` : la Game ouverte (`gameNumber` null si
         verrouillée / Série terminée) et la composition courante."""

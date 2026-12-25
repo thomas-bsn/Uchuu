@@ -24,6 +24,8 @@ from pydantic import BaseModel, Field
 SUPPORTED_VERSIONS = {1}
 
 EVENT_TEAMS_FORMED = "teams_formed"
+EVENT_CAPTAIN_LINK = "captain_link"
+EVENT_SPECTATOR_LINK = "spectator_link"
 EVENT_GAME_STARTED = "game_started"
 EVENT_GAME_COMPLETED = "game_completed"
 

@@ -178,7 +178,7 @@ class ShamelessPronostics(commands.Cog):
         if not choice.is_valid_for(composition):
             await self._reply(
                 interaction,
-                "Choix invalide : le MVP et le DOFD doivent être des Joueurs de la Série, "
+                "Choix invalide : le MVP et la GROSSE MERDE doivent être des Joueurs de la Série, "
                 "et l'équipe gagnante « A » ou « B ».",
             )
             return
@@ -223,7 +223,7 @@ class ShamelessPronostics(commands.Cog):
         if choice.mvp_player_id is not None:
             parts.append("MVP")
         if choice.dofd_player_id is not None:
-            parts.append("DOFD")
+            parts.append("GROSSE MERDE")
         recap = ", ".join(parts) if parts else "aucun choix (pronostic retiré)"
         return f"Pronostic enregistré : {recap}."
 

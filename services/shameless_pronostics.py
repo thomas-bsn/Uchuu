@@ -113,7 +113,7 @@ def pronostics_embed(composition: Composition) -> discord.Embed:
         title=f"🎯 Pronostics — Game {composition.game_number}",
         colour=GOLD,
         description=(
-            "Devine l'équipe gagnante, le MVP et le DOFD de la prochaine Game.\n"
+            "Devine l'équipe gagnante, le MVP et la GROSSE MERDE de la prochaine Game.\n"
             "Choisis dans les menus ci-dessous : ton pronostic est transmis aussitôt."
         ),
     )
@@ -134,7 +134,7 @@ def result_embed(title: str, result: dict, winner: str | None = None) -> discord
         label = "MVP"
         answer = ", ".join(_correct_players(result, TITLE_MVP)) or "aucun Joueur"
     else:
-        label = "DOFD"
+        label = "GROSSE MERDE"
         answer = ", ".join(_correct_players(result, TITLE_DOFD)) or "aucun Joueur"
 
     predictors = _correct_predictors(result, title)
@@ -212,7 +212,7 @@ class PronosticsView(discord.ui.View):
         prefix = f"pronostics:{composition.series_id}:{composition.game_number}"
         self.winner = _WinnerSelect(self, f"{prefix}:winner")
         self.mvp = _PlayerSelect(self, f"{prefix}:mvp", "MVP pronostiqué", role=ROLE_MVP)
-        self.dofd = _PlayerSelect(self, f"{prefix}:dofd", "DOFD pronostiqué", role=ROLE_DOFD)
+        self.dofd = _PlayerSelect(self, f"{prefix}:dofd", "GROSSE MERDE pronostiquée", role=ROLE_DOFD)
         for item in (self.winner, self.mvp, self.dofd):
             self.add_item(item)
 
