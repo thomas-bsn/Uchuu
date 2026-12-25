@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from controllers.shameless_controller import require_bot_ready, run_on_bot_loop
 from services.exchange_tests import TESTS as EXCHANGE_TESTS
-from services.exchanges import KINDS, MAX_SIGNUP_HOURS, SIGNUP_HOURS, SIGNUP_TEXT, Draw, ExchangeError, Participant, Signup, check_pairs, info_message, read_signups
+from services.exchanges import KINDS, MAX_SIGNUP_HOURS, SIGNUP_HOURS, SIGNUP_TEXT, Draw, ExchangeError, Participant, Signup, check_pairs, read_signups, vote_result
 from services.shameless_health import read_health
 from services.shameless_liaison import NEW_CODE, LiaisonError, exchange_code
 from services.shameless_tests import TESTS, EssaiError, EssaiForm
@@ -349,11 +349,18 @@ class NewSignup(BaseModel):
     text: str = Field(default=SIGNUP_TEXT, max_length=500)
 
 
+class NewVote(BaseModel):
+    channel_id: int
+    dates: list[str] = Field(max_length=50)
+    hours: int = Field(default=SIGNUP_HOURS, ge=1, le=MAX_SIGNUP_HOURS)
+
+
 class Infos(BaseModel):
     name: str = Field(min_length=1, max_length=60, pattern=r"\S")
     budget: str = LINE
     delivery: str = LINE
     date: str = LINE
+    place: str = LINE
 
 
 class NewDraw(Infos):
@@ -416,7 +423,7 @@ def show_draw(store, draw: Draw) -> dict:
     pairs = store.pairs(draw.id) if draw.status == "closed" else None
     return {
         "id": draw.id, "kind": draw.kind, "name": draw.name, "status": draw.status, "manual": draw.manual, "created_at": draw.created_at,
-        "budget": draw.budget, "delivery": draw.delivery, "date": draw.date,
+        "budget": draw.budget, "delivery": draw.delivery, "date": draw.date, "place": draw.place,
         "people": [{
             "id": str(p.id), "name": p.name, "sent": p.sent, "informed": p.informed, "known": p.known,
             **({"offers": str(pairs[p.id]) if p.id in pairs else None} if pairs is not None else {}),
@@ -424,9 +431,18 @@ def show_draw(store, draw: Draw) -> dict:
     }
 
 
+def show_vote(store, draw: Draw) -> dict | None:
+    vote = store.last_vote(draw.id)
+    if vote is None:
+        return None
+    ballots = store.ballots(vote.id)
+    return {"open": not vote.closed, "ends_at": vote.ends_at, "voters": sum(any(b) for b in ballots.values()), "leading": ", ".join(filter(None, vote_result(vote, ballots)))}
+
+
 def show_signup(store, guild, signup: Signup) -> dict:
     channel = next((c.name for c in guild.text_channels if c.id == signup.channel_id), None)
-    return {"name": signup.name, "open": not signup.closed, "ends_at": signup.ends_at, "channel": channel,
+    return {"id": signup.id, "name": signup.name, "budget": signup.budget, "delivery": signup.delivery, "date": signup.date, "place": signup.place,
+            "open": not signup.closed, "ends_at": signup.ends_at, "channel": channel,
             "people": [{"id": str(p.id), "name": p.name} for p in store.signup_people(signup.id)]}
 
 
@@ -442,19 +458,22 @@ async def get_exchange(request: Request, kind: str, guild_id: int):
         return {
             "signup": show_signup(cog.store, guild, signup) if signup else None,
             "signup_text": SIGNUP_TEXT,
+            "reveal": cog.kind.reveal,
+            "vote": show_vote(cog.store, latest) if latest and latest.status == "open" else None,
             "enabled": cog.store.is_enabled(kind),
             "emoji": cog.kind.emoji,
             "sending": cog.is_sending(guild.id),
             "report": cog.reports.get(guild.id),
             "current": latest.id if latest and latest.status == "open" else None,
-            "infos_preview": info_message(cog.kind, latest)["embed"].description if latest else "",
             "draws": draws,  # des deux échanges : l'historique montre l'un, l'autre ou les deux
             # Un ancien Secret Santa peut servir à éviter des binômes au Secret Aid, et l'inverse
             "avoidable": [{"id": d["id"], "name": d["name"], "kind": d["kind"], "known": sum(p["known"] for p in d["people"]), "total": len(d["people"])}
                           for d in draws if d["status"] != "cancelled"],
         }
 
-    return {**await asyncio.to_thread(read), "next_name": await cog.free_name(guild.id)}
+    latest = await asyncio.to_thread(cog.store.latest, kind, guild.id)
+    preview = (await cog.infos_message(latest))["embed"].description if latest else ""
+    return {**await asyncio.to_thread(read), "infos_preview": preview, "next_name": await cog.free_name(guild.id)}
 
 
 @api.put("/exchanges/{kind}", status_code=204)
@@ -469,12 +488,17 @@ async def get_signups(request: Request, kind: str, guild_id: int, body: Signups)
     return {"ids": [str(p.id) for p in participants], "skipped": skipped}
 
 
+def find_channel(guild, channel_id: int):
+    channel = next((c for c in guild.text_channels if c.id == channel_id), None)
+    if channel is None:
+        raise HTTPException(status_code=409, detail="Ce salon n'existe plus. Recharge la page.")
+    return channel
+
+
 @api.post("/exchanges/{kind}/{guild_id}/inscription", status_code=204)
 async def open_signup(request: Request, kind: str, guild_id: int, body: NewSignup):
     guild, cog = find_guild(request, guild_id), exchange_cog(request.app.state.bot, kind)
-    channel = next((c for c in guild.text_channels if c.id == body.channel_id), None)
-    if channel is None:
-        raise HTTPException(status_code=409, detail="Ce salon n'existe plus. Recharge la page.")
+    channel = find_channel(guild, body.channel_id)
     await check_can_send(cog, guild.id)
     await on_exchange(request, cog.open_signup(guild, channel, body.name.strip(), body.hours, body.text.strip()))
 
@@ -497,7 +521,7 @@ async def create_draw(request: Request, kind: str, guild_id: int, body: NewDraw)
     people = [Participant(user_id, members[user_id].display_name) for user_id in dict.fromkeys(body.user_ids)]
     if len(people) < 2:
         raise HTTPException(status_code=409, detail="Choisis au moins 2 participants.")
-    infos = {"budget": body.budget.strip(), "delivery": body.delivery.strip(), "date": body.date.strip()}
+    infos = {"budget": body.budget.strip(), "delivery": body.delivery.strip(), "date": body.date.strip(), "place": body.place.strip()}
     if body.manual:
         await asyncio.to_thread(lambda: cog.store.create(kind, guild.id, body.name.strip(), people, {}, manual=True, **infos))
         return
@@ -509,10 +533,36 @@ async def create_draw(request: Request, kind: str, guild_id: int, body: NewDraw)
     in_background(request, cog.send_gifts(draw))
 
 
+@api.post("/draws/{draw_id}/vote", status_code=204)
+async def open_vote(request: Request, draw_id: int, body: NewVote):
+    cog, draw = await exchange_draw(request, draw_id, status="open", sending=True)
+    guild = find_guild(request, draw.guild_id)
+    channel = find_channel(guild, body.channel_id)
+    await on_exchange(request, cog.open_vote(guild, channel, draw, body.dates, body.hours))
+
+
+@api.post("/draws/{draw_id}/vote/close", status_code=204)
+async def close_vote(request: Request, draw_id: int):
+    cog, draw = await exchange_draw(request, draw_id, status="open")
+    vote = await asyncio.to_thread(cog.store.last_vote, draw.id)
+    if vote is None:
+        raise HTTPException(status_code=409, detail="Aucun vote ouvert.")
+    await on_exchange(request, cog.close_vote(vote))
+
+
 @api.put("/draws/{draw_id}/infos", status_code=204)
 async def set_infos(request: Request, draw_id: int, body: Infos):
     cog, draw = await exchange_draw(request, draw_id)
-    await asyncio.to_thread(cog.store.set_infos, draw.id, body.name.strip(), body.budget.strip(), body.delivery.strip(), body.date.strip())
+    await asyncio.to_thread(cog.store.set_infos, draw.id, body.name.strip(), body.budget.strip(), body.delivery.strip(), body.date.strip(), body.place.strip())
+
+
+@api.put("/exchanges/{kind}/{guild_id}/inscription", status_code=204)
+async def set_signup_infos(request: Request, kind: str, guild_id: int, body: Infos):
+    guild, cog = find_guild(request, guild_id), exchange_cog(request.app.state.bot, kind)
+    signup = await asyncio.to_thread(cog.store.pending_signup, kind, guild.id)
+    if signup is None:
+        raise HTTPException(status_code=409, detail="Ces inscriptions ont déjà servi. Recharge la page.")
+    await asyncio.to_thread(cog.store.set_signup_infos, signup.id, body.name.strip(), body.budget.strip(), body.delivery.strip(), body.date.strip(), body.place.strip())
 
 
 @api.post("/draws/{draw_id}/messages", status_code=202)

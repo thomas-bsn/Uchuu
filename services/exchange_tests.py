@@ -13,17 +13,17 @@ from dataclasses import replace
 import discord
 
 from services.exchanges import (
-    DELIVERY,
-    BUDGET,
     TEST_DRAW_ID,
     TEST_PEOPLE,
     SIGNUP_TEXT,
     Draw,
     ExchangeError,
     Signup,
+    Vote,
     ask_message,
     cancelled_message,
     check_can_post,
+    default_draw,
     draw_pairs,
     gift_message,
     info_message,
@@ -34,6 +34,10 @@ from services.exchanges import (
     signup_message,
     signup_view,
     thanks_message,
+    vote_answer,
+    vote_box,
+    vote_message,
+    vote_view,
 )
 from services.shameless_tests import VIEW_SECONDS, EssaiError, EssaiForm, FinishButton, marked, test_member
 
@@ -53,7 +57,7 @@ async def _draw(cog, guild) -> Draw:
     if real and real.status == "open":
         return real
     name = await cog.free_name(guild.id)
-    return Draw(TEST_DRAW_ID, cog.kind.key, guild.id, name, None, 0, "open", BUDGET, DELIVERY, "date à régler", False)
+    return default_draw(cog.kind, guild.id, name)
 
 
 async def _tirage(cog, guild, form) -> str:
@@ -61,7 +65,9 @@ async def _tirage(cog, guild, form) -> str:
 
 
 async def _infos(cog, guild, form) -> str:
-    return await _dm(cog, guild, form, info_message(cog.kind, await _draw(cog, guild)))
+    draw = await _draw(cog, guild)
+    message = await cog.infos_message(draw) if draw.id else info_message(cog.kind, draw, [p.name for p in TEST_PEOPLE], cog.bot.command_prefix)
+    return await _dm(cog, guild, form, message)
 
 
 async def _rappel(cog, guild, form) -> str:
@@ -69,7 +75,7 @@ async def _rappel(cog, guild, form) -> str:
 
 
 async def _question(cog, guild, form) -> str:
-    fake = Draw(TEST_DRAW_ID, cog.kind.key, guild.id, (await _draw(cog, guild)).name, None, 0, "open", "", "", "", False)
+    fake = Draw(TEST_DRAW_ID, cog.kind.key, guild.id, (await _draw(cog, guild)).name, None, 0, "open", "", "", "", "", False)
     return await _dm(cog, guild, form, ask_message(cog.kind, fake, TEST_PEOPLE, cog.bot.command_prefix))
 
 
@@ -92,12 +98,12 @@ async def _inscription(cog, guild, form) -> str:
     except ExchangeError as error:
         raise EssaiError(str(error))
     now, key = time.time(), f"test-{secrets.token_hex(6)}"
-    signup = Signup(0, cog.kind.key, guild.id, channel.id, None, await cog.free_name(guild.id), SIGNUP_TEXT, now, now + VIEW_SECONDS, False)
+    signup = Signup(0, cog.kind.key, guild.id, channel.id, None, await cog.free_name(guild.id), SIGNUP_TEXT, now, now + VIEW_SECONDS, "", "", "", "", False)
     people = {p.id: p.name for p in TEST_PEOPLE}
     view = signup_view(cog.kind, key, VIEW_SECONDS)
 
     def shown(state: Signup) -> dict:
-        return marked({**signup_box(cog.kind, state, sorted(people.values(), key=str.casefold)), "view": view if state.open else None}, NOTE)
+        return marked({**signup_box(cog.kind, state, sorted(people.values(), key=str.casefold), cog.bot.command_prefix), "view": view if state.open else None}, NOTE)
 
     def answer(joining: bool):
         async def callback(interaction: discord.Interaction) -> None:
@@ -111,21 +117,57 @@ async def _inscription(cog, guild, form) -> str:
             await interaction.followup.send(f"{signup_answer(cog.kind, signup, joining, changed)}\n-# {NOTE}", ephemeral=True)
         return callback
 
+    for button, joining in zip(view.children, (True, False)):
+        button.callback = answer(joining)
+    await _finishable(channel, view, key, await signup_message(cog.kind, signup, cog.bot.command_prefix), lambda closed: shown(replace(signup, closed=closed)))
+    return f"Posté dans #{channel.name}. Clique sur les boutons, puis sur « Fermer maintenant »."
+
+
+async def _vote(cog, guild, form) -> str:
+    """Le vrai vote, avec de vrais menus ; les bulletins restent en mémoire."""
+    channel = _channel(guild, form)
+    try:
+        check_can_post(guild, channel)
+    except ExchangeError as error:
+        raise EssaiError(str(error))
+    key, draw = f"test-{secrets.token_hex(6)}", default_draw(cog.kind, guild.id, await cog.free_name(guild.id))
+    vote = Vote(0, 0, channel.id, None, ["samedi, 21 h", "dimanche, 15 h", "dimanche, 21 h"], time.time() + VIEW_SECONDS, False)
+    ballots = {1: ([0, 2], [0]), 2: ([2], [0, 1]), 3: ([1, 2], [1])}
+    view = vote_view(vote, key, VIEW_SECONDS)
+
+    def shown(state: Vote) -> dict:
+        total = len(TEST_PEOPLE) + sum(user_id > len(TEST_PEOPLE) for user_id in ballots)
+        return marked({**vote_box(cog.kind, draw, state, ballots, total), "view": view if state.open else None}, NOTE)
+
+    def answer(menu: int, select: discord.ui.Select):
+        async def callback(interaction: discord.Interaction) -> None:
+            ballot = list(ballots.get(interaction.user.id, ([], [])))
+            ballot[menu] = sorted(map(int, select.values))
+            ballots[interaction.user.id] = tuple(ballot)
+            await interaction.response.edit_message(**shown(vote))
+            await interaction.followup.send(f"{vote_answer(vote, ballots[interaction.user.id])}\n-# {NOTE}", ephemeral=True)
+        return callback
+
+    for menu, select in enumerate(view.children):
+        select.callback = answer(menu, select)
+    await _finishable(channel, view, key, await vote_message(cog.kind, draw, vote, 0), lambda closed: shown(replace(vote, closed=closed)))
+    return f"Posté dans #{channel.name}. Choisis dans les menus, puis clique sur « Fermer maintenant »."
+
+
+async def _finishable(channel, view: discord.ui.View, key: str, message: dict, shown) -> None:
+    """Poste le message avec « Fermer maintenant » ; il se ferme aussi tout seul, une heure après le dernier clic."""
     async def finish(interaction: discord.Interaction) -> None:
-        await interaction.response.edit_message(**shown(replace(signup, closed=True)))
+        await interaction.response.edit_message(**shown(True))
 
     async def on_timeout() -> None:
         try:
-            await message.edit(**shown(replace(signup, closed=True)))
+            await posted.edit(**shown(True))
         except discord.HTTPException:
             pass  # message de test supprimé
 
-    for button, joining in zip(view.children, (True, False)):
-        button.callback = answer(joining)
     view.add_item(FinishButton("Fermer maintenant", key, finish))
     view.on_timeout = on_timeout
-    message = await channel.send(**{**await signup_message(cog.kind, signup), **shown(signup)})
-    return f"Posté dans #{channel.name}. Clique sur les boutons, puis sur « Fermer maintenant »."
+    posted = await channel.send(**{**message, **shown(False)})
 
 
 async def _merci(cog, guild, form) -> str:
@@ -151,6 +193,6 @@ async def _blanc(cog, guild, form) -> str:
 
 
 TESTS = {
-    "inscription": _inscription, "tirage": _tirage, "infos": _infos, "rappel": _rappel, "question": _question,
+    "inscription": _inscription, "vote": _vote, "tirage": _tirage, "infos": _infos, "rappel": _rappel, "question": _question,
     "annulation": _annulation, "merci": _merci, "blanc": _blanc,
 }

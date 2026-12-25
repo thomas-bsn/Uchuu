@@ -284,7 +284,7 @@ const exchangeKind = () => (location.hash.slice(1) in EXCHANGES ? location.hash.
 const plural = (n, word) => `${n} ${word}${n > 1 ? "s" : ""}`;
 const cardTitle = (name, text) => el("h2", {}, icon(name), text);
 const field = (label, props, tag = "input") => el("label", {}, label, el(tag, props));
-const INFOS = [["budget", "Budget"], ["delivery", "Livraison"], ["date", "Date et lieu de l'échange"]];
+const INFOS = [["budget", "Budget"], ["delivery", "Livraison"], ["date", "Date de la révélation"], ["place", "Lieu"]];
 const STATUS = { closed: "Clôturé", cancelled: "Annulé" };
 let exchangeTimer;
 
@@ -336,7 +336,7 @@ function reportLine({ label, at, total, sent, failed, running }) {
 }
 
 function exchangeNow(kind, page, draw) {
-  if (!draw) return [cardTitle("gift", "Aucun tirage en cours"), el("p", { className: "muted", textContent: "Prépare le prochain plus bas." })];
+  if (!draw) return [cardTitle("gift", "Aucun tirage en cours"), el("p", { className: "muted", textContent: "Commence par poster les inscriptions." })];
   const waiting = draw.people.filter((p) => p.known && !p.sent);
   const unknown = draw.people.filter((p) => !p.known).length;
   const sent = draw.people.filter((p) => p.sent).length;
@@ -378,14 +378,16 @@ function infoFields(draw = {}) {
 }
 const infosOf = (form) => Object.fromEntries(["name", ...INFOS.map(([name]) => name)].map((name) => [name, form.elements[name].value]));
 
-function exchangeInfos(draw) {
+function exchangeInfos(draw, url) {
   $("exchange-infos").onsubmit = async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    if (await act(event.submitter, "Infos enregistrées. Renvoie-les aux participants si elles ont changé.", "PUT", `/api/draws/${draw.id}/infos`, infosOf(form))) delete form.dataset.dirty;
+    if (await act(event.submitter, "Infos enregistrées.", "PUT", url, infosOf(form))) delete form.dataset.dirty;
   };
   return [cardTitle("chat", "Infos du cadeau"), field("Nom", { name: "name", required: true, maxLength: 60, value: draw.name, autocomplete: "off" }),
-    ...infoFields(draw), el("button", { className: "btn primary", textContent: "Enregistrer" })];
+    ...infoFields(draw),
+    el("p", { className: "muted", textContent: `Visibles tout de suite avec ${state.prefix}${exchangeKind()} infos. Un MP déjà envoyé ne change pas.` }),
+    el("button", { className: "btn primary", textContent: "Enregistrer" })];
 }
 
 function exchangeMessage(kind, page, draw) {
@@ -406,7 +408,7 @@ function exchangeMessage(kind, page, draw) {
     textField.hidden = people.hidden = !free;
     preview.hidden = free;
     text.required = free;
-    preview.textContent = choice.value === "infos" ? page.infos_preview.replaceAll("**", "") || "Aucune info : remplis-les à gauche."
+    preview.textContent = choice.value === "infos" ? plainInfos(page)
       : `Un menu avec les ${draw.people.length} noms. Part seulement à ceux dont le bot ignore le binôme : ${unknown.map((p) => p.name).join(", ")}.`;
     send.textContent = `Envoyer à ${plural(audience(), "personne")}`;
     send.disabled = !audience();
@@ -435,13 +437,60 @@ function exchangeMessage(kind, page, draw) {
 
 const DURATIONS = [[1, "1 heure"], [6, "6 heures"], [12, "12 heures"], [24, "24 heures"], [48, "2 jours"], [72, "3 jours"], [168, "7 jours"]];
 
+const endOf = ({ ends_at }) => new Date(ends_at * 1000).toLocaleString("fr-FR", { weekday: "long", hour: "2-digit", minute: "2-digit" });
+
+function channelAndHours(channels) {
+  const channel = el("select", { name: "channel", required: true });
+  fillSelect(channel, channels.map((c) => ({ id: c.id, name: `#${c.name}` })), "", "Choisir…");
+  return [channel, el("select", { name: "hours" }, ...DURATIONS.map(([value, textContent]) => el("option", { value, textContent, selected: value === 24 })))];
+}
+
+// Discord affiche un salon et une durée à la place de ces codes
+const plainInfos = (page) => page.infos_preview.replaceAll("**", "").replace(/<#\d+>/g, "le salon du vote")
+  .replace(/<t:(\d+):R>/g, (_, at) => endOf({ ends_at: at }));
+
+function exchangeVote(page, draw, channels) {
+  const { vote } = page;
+  const url = `/api/draws/${draw.id}`;
+  const voters = vote && `${vote.voters} sur ${draw.people.length} ont voté`;
+  const title = cardTitle("clock", "Vote de la révélation");
+  if (vote?.open) {
+    const close = el("button", { type: "button", className: "btn primary", textContent: "Fermer maintenant" });
+    close.addEventListener("click", async () => {
+      const text = vote.leading ? `La date devient « ${vote.leading} » dans les infos du cadeau. Tu les renvoies ensuite.` : "Personne n'a choisi de date : les infos ne changent pas.";
+      if (await ask({ title: "Fermer le vote ?", text, yes: "Fermer" })) act(close, "Vote fermé.", "POST", `${url}/vote/close`);
+    });
+    return [el("div", { className: "title" }, title, el("span", { className: "badge on", textContent: "Ouvert" })),
+      el("p", {}, `${voters}. `, ...(vote.leading ? ["En tête : ", el("strong", { textContent: vote.leading })] : [])),
+      el("p", { className: "muted", textContent: `Se ferme ${endOf(vote)}. La date choisie ira toute seule dans les infos.` }), close];
+  }
+  const [channel, hours] = channelAndHours(channels);
+  const form = el("form", { className: "fields" },
+    field("Dates proposées, une par ligne", { name: "dates", rows: 4, required: true, maxLength: 1100, placeholder: "samedi 2 janvier, 21 h\ndimanche 3 janvier, 15 h" }, "textarea"),
+    el("label", {}, "Salon", channel), el("label", {}, "Durée", hours), el("button", { className: "btn primary", textContent: "Poster le vote" }));
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const body = { channel_id: channel.value, hours: Number(hours.value), dates: form.elements.dates.value.split("\n") };
+    const card = $("exchange-vote");
+    delete card.dataset.dirty;
+    if (!await act(event.submitter, "Vote posté.", "POST", `${url}/vote`, body)) card.dataset.dirty = "1";
+  });
+  if (!vote) return [title, el("p", { className: "muted", textContent: "Les participants prennent toutes les dates qui leur vont, et vocal, IRL ou les deux." }), form];
+  const resend = el("button", { type: "button", className: "btn primary", textContent: "Renvoyer les infos à tous" });
+  resend.addEventListener("click", async () => {
+    const text = plainInfos(page);
+    if (await ask({ title: `Envoyer à ${plural(draw.people.length, "personne")} ?`, text, yes: "Envoyer en MP" })) act(resend, "Envoi lancé.", "POST", `${url}/messages`, { template: "infos" });
+  });
+  return [title, el("p", {}, `Fermé, ${voters}. `, ...(vote.leading ? ["Résultat : ", el("strong", { textContent: vote.leading })] : ["Aucune date choisie."])),
+    ...(vote.leading ? [resend] : []), el("details", {}, el("summary", { textContent: "Refaire un vote" }), form)];
+}
+
 function exchangeSignup(kind, page, guildId, channels) {
   const { signup } = page;
   const url = `/api/exchanges/${kind}/${guildId}/inscription`;
   const count = signup && plural(signup.people.length, "inscrit");
   const names = signup && signup.people.map((p) => p.name).join(", ");
   if (signup?.open) {
-    const end = new Date(signup.ends_at * 1000).toLocaleString("fr-FR", { weekday: "long", hour: "2-digit", minute: "2-digit" });
     const close = el("button", { type: "button", className: "btn primary", textContent: "Fermer maintenant" });
     close.addEventListener("click", async () => {
       const text = "Plus personne ne pourra s'inscrire ni se retirer. Les inscrits seront cochés pour le tirage, que tu lances quand tu veux.";
@@ -449,16 +498,13 @@ function exchangeSignup(kind, page, guildId, channels) {
     });
     return [el("div", { className: "title" }, cardTitle("people", `Inscriptions : ${signup.name}`), el("span", { className: "badge on", textContent: "Ouvertes" })),
       el("p", {}, el("strong", { textContent: count }), names ? ` : ${names}` : ""),
-      el("p", { className: "muted", textContent: `Se ferment ${end}${signup.channel ? `, dans #${signup.channel}` : ""}. Le tirage se fait ensuite, ici.` }), close];
+      el("p", { className: "muted", textContent: `Se ferment ${endOf(signup)}${signup.channel ? `, dans #${signup.channel}` : ""}. Le tirage se fait ensuite, ici.` }), close];
   }
-  const channel = el("select", { name: "channel", required: true });
-  fillSelect(channel, channels.map((c) => ({ id: c.id, name: `#${c.name}` })), "", "Choisir…");
-  const hours = el("select", { name: "hours" }, ...DURATIONS.map(([value, textContent]) => el("option", { value, textContent, selected: value === 24 })));
+  const [channel, hours] = channelAndHours(channels);
   const form = el("form", { className: "fields" },
-    el("div", { className: "split" },
-      el("div", { className: "fields" }, field("Nom", { name: "name", required: true, maxLength: 60, value: page.next_name, autocomplete: "off" }),
-        el("label", {}, "Salon", channel), el("label", {}, "Durée", hours)),
-      field("Message", { name: "text", maxLength: 500, rows: 5, value: page.signup_text }, "textarea")),
+    field("Nom", { name: "name", required: true, maxLength: 60, value: page.next_name, autocomplete: "off" }),
+    field("Message", { name: "text", maxLength: 500, rows: 3, value: page.signup_text }, "textarea"),
+    el("label", {}, "Salon", channel), el("label", {}, "Durée", hours),
     el("button", { className: "btn primary", textContent: "Poster les inscriptions" }));
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -506,7 +552,8 @@ function exchangeDraw(kind, page, guildId, people) {
     const ids = chosen.values();
     const text = "Chacun reçoit tout de suite en MP le nom de la personne à qui offrir. Personne ne verra les binômes avant la clôture, toi compris.";
     if (!await ask({ title: `Tirer au sort entre ${plural(ids.length, "personne")} ?`, text, yes: "Tirer au sort" })) return;
-    const body = { ...infosOf(form), user_ids: ids, avoid: avoid.values() };
+    const { name, budget, delivery, date, place } = page.signup ?? infosOf(form);
+    const body = { name, budget, delivery, date, place, user_ids: ids, avoid: avoid.values() };
     if (await act(submitter, "Tirage fait, les MP partent.", "POST", `/api/exchanges/${kind}/${guildId}/draws`, body)) delete form.dataset.dirty;
   };
   return [cardTitle("plus", "Nouveau tirage"),
@@ -516,8 +563,8 @@ function exchangeDraw(kind, page, guildId, people) {
         el("details", {}, el("summary", { textContent: "J'ai fait mon propre message, avec des réactions" }),
           el("div", { className: "signups" }, el("label", {}, "Lien du message", url), el("label", {}, "Emoji", emoji), load, found))),
       el("div", { className: "fields" },
-        field("Nom", { name: "name", required: true, maxLength: 60, value: page.signup?.name ?? page.next_name, autocomplete: "off" }),
-        ...infoFields({ budget: "libre, même une chaussette.", delivery: "en main propre ou par la poste." }),
+        ...(page.signup ? [] : [field("Nom", { name: "name", required: true, maxLength: 60, value: page.next_name, autocomplete: "off" }),
+        ...infoFields({ budget: "libre, même une chaussette.", delivery: "en main propre ou par la poste.", date: page.reveal })]),
         ...(page.avoidable.length ? [avoid] : []))),
     el("button", { className: "btn primary", textContent: "Tirer au sort" })];
 }
@@ -581,8 +628,9 @@ function exchangeAdd(kind, guildId, people) {
 
 const EXCHANGE_TESTS = [
   ["inscription", "Inscriptions", "Le message avec ses boutons, qui marchent. « Fermer maintenant », dans Discord, montre la fin.", "Poster", "channel"],
+  ["vote", "Vote de la révélation", "Dates, vocal ou IRL, avec des menus qui marchent. « Fermer maintenant » montre le résultat.", "Poster", "channel"],
   ["tirage", "Tirage", "Le MP avec l'affiche. La personne à qui offrir est inventée.", "Envoyer", "person"],
-  ["infos", "Infos du cadeau", "Budget, livraison et date du tirage en cours, ou les textes de départ.", "Envoyer", "person"],
+  ["infos", "Infos du cadeau", "Participants, budget, livraison, date et lieu : ceux du tirage en cours, ou des faux.", "Envoyer", "person"],
   ["rappel", "Rappel", "L'échange approche, pense à ton cadeau.", "Envoyer", "person"],
   ["question", "« À qui as-tu offert ? »", "Le menu répond, mais ne note rien.", "Envoyer", "person"],
   ["annulation", "Annulation", "Ce que reçoivent les participants d'un tirage annulé.", "Envoyer", "person"],
@@ -635,14 +683,18 @@ async function renderExchange() {
   const running = seen.filter((d) => d.status === "open").map((d) => d.name);
   const here = `${kind}/${guild.id}`;
   keep($("exchange-now"), [here, page.sending, page.report, current], () => exchangeNow(kind, page, current));
-  $("exchange-infos").hidden = !current;
-  if (current) keep($("exchange-infos"), [current.id, infoKey(current)], () => exchangeInfos(current), `${current.id}`);
+  const { signup } = page;
+  const described = current ?? signup; // les infos se règlent dès les inscriptions, et suivent dans le tirage
+  const infosUrl = current ? `/api/draws/${current.id}/infos` : `/api/exchanges/${kind}/${guild.id}/inscription`;
+  $("exchange-infos").hidden = !described;
+  if (described) keep($("exchange-infos"), [infosUrl, infoKey(described)], () => exchangeInfos(described, infosUrl), infosUrl);
+  $("exchange-vote").hidden = !current;
+  if (current) keep($("exchange-vote"), [current.id, page.vote, page.infos_preview], () => exchangeVote(page, current, channels), `${current.id}/${page.vote?.open}`);
   $("exchange-message").hidden = !reachable;
   if (reachable) {
-    keep($("exchange-message"), [reachable.id, infoKey(reachable), reachable.people.map((p) => [p.id, p.known])],
+    keep($("exchange-message"), [reachable.id, infoKey(reachable), page.infos_preview, reachable.people.map((p) => [p.id, p.known])],
       () => exchangeMessage(kind, page, reachable), `${reachable.id}`);
   }
-  const { signup } = page;
   $("exchange-signup").hidden = Boolean(current);
   if (!current) keep($("exchange-signup"), [here, page.next_name, signup], () => exchangeSignup(kind, page, guild.id, channels), `${here}/${signup?.open}`);
   $("exchange-draw").hidden = Boolean(current || signup?.open);
@@ -658,7 +710,7 @@ async function renderExchange() {
   document.querySelector("#exchange-add summary").textContent = `Ajouter un ancien ${EXCHANGES[kind]}`;
   keep(document.querySelector("#exchange-add form"), [here], () => exchangeAdd(kind, guild.id, people), here);
   keep($("exchange-tests"), [here], () => exchangeTests(kind, guild.id, people, channels));
-  if (page.sending || signup?.open) exchangeTimer = setTimeout(renderExchange, page.sending ? 2000 : 15000);
+  if (page.sending || signup?.open || page.vote?.open) exchangeTimer = setTimeout(renderExchange, page.sending ? 2000 : 15000);
 }
 const infoKey = (draw) => ["name", ...INFOS.map(([name]) => name)].map((name) => draw[name]);
 
@@ -950,7 +1002,7 @@ $("shameless-form").addEventListener("submit", async (event) => {
   delete form.dataset.dirty;
   renderShameless();
 });
-for (const node of [...["exchange-infos", "exchange-message", "exchange-signup", "exchange-draw", "exchange-history"].map($), document.querySelector("#exchange-add form")]) {
+for (const node of [...["exchange-infos", "exchange-message", "exchange-signup", "exchange-vote", "exchange-draw", "exchange-history"].map($), document.querySelector("#exchange-add form")]) {
   node.addEventListener("input", () => { node.dataset.dirty = "1"; });
 }
 $("search").addEventListener("input", () => state && renderJournal());

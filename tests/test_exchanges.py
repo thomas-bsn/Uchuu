@@ -599,7 +599,7 @@ async def test_pairs_are_kept_but_never_shown_before_the_draw_is_closed(cog, bot
 
     draw = await full_draw(cog, bot, users)
     ctxs = []
-    for command, args in ((cog.status, ()), (cog.group, ()), (cog.info, ()), (cog.ask, ()), (cog.retry, ())):
+    for command, args in ((cog.status, ()), (cog.group, ()), (cog.ask, ()), (cog.retry, ())):
         ctxs.append(FakeCtx(FakeGuild(users), users[0]))
         await command.callback(cog, ctxs[-1], *args)
     hidden = FakeCtx(None, users[0])
@@ -608,6 +608,9 @@ async def test_pairs_are_kept_but_never_shown_before_the_draw_is_closed(cog, bot
     pairs = cog.store.pairs(latest(cog).id)
     assert len(pairs) == 10  # en base, pour les tirages suivants
     assert "je ne montre rien" in hidden.texts[-1] and not any(u.name in hidden.texts[-1] for u in users)
+    infos = FakeCtx(FakeGuild(users), users[0])
+    await cog.infos.callback(cog, infos)
+    assert ", ".join(u.name for u in users) in infos.texts_in("dm")[0]  # la liste, dans un ordre qui ne dit rien
     # Seul le nom de la personne aux MP fermés est cité, jamais celui à qui elle offre
     everything = "\n".join([*draw.texts, *(text for ctx in ctxs for text in ctx.texts), caplog.text])
     assert not any(u.name in everything for u in users if u is not users[4])
@@ -738,7 +741,7 @@ async def test_test_command_is_restricted(cog):
 
 
 # =========================
-# $$santa info (budget, dates) et on / off
+# $$santa send-infos et on / off
 # =========================
 
 def infos_received(users):
@@ -747,7 +750,7 @@ def infos_received(users):
 
 async def run_info(cog, users, user=None, confirm=True):
     ctx = FakeCtx(FakeGuild(users), user or users[0])
-    await cog.info.callback(cog, ctx)
+    await cog.share_infos.callback(cog, ctx)
     if confirm and ctx.views:
         await ctx.views[0].confirm.callback(FakeInteraction(ctx.guild, users[0]))
     return ctx
@@ -761,7 +764,7 @@ async def test_info_previews_then_sends_to_every_participant_once(cog, bot):
 
     (text,) = preview.texts_in("dm")  # l'aperçu part en MP à l'organisateur
     assert "Budget** : libre" in text and "en main propre ou par la poste" in text
-    assert "Révélation" not in text  # pas de date tant que personne ne l'a réglée
+    assert "Date** : à la fin de Noël" in text and "Lieu** : pas encore décidé" in text and "**5 participants**" in text
     assert not any(infos_received(users).values())  # rien n'est parti avant confirmation
 
     await run_info(cog, users)
@@ -805,7 +808,7 @@ async def test_info_needs_a_draw_and_authorization(cog, bot):
     await full_draw(cog, bot, users)
     second_admin = await run_info(cog, users, user=users[1])  # autre ID autorisé : ok
     denied = FakeCtx(FakeGuild(users), users[0], authorized=False)
-    await cog.info.callback(cog, denied)
+    await cog.share_infos.callback(cog, denied)
 
     assert "Aucun tirage" in no_draw.texts[-1]
     assert second_admin.views
@@ -826,7 +829,7 @@ async def test_off_blocks_every_command_and_on_restores_them(cog, bot):
     draw_ctx = FakeCtx(*(setup_server(bot, users)[0], users[0]))
     await cog.draw.callback(cog, draw_ctx, "https://discord.com/channels/1000/2000/3000", "🎅")
     info_ctx = FakeCtx(FakeGuild(users), users[0])
-    await cog.info.callback(cog, info_ctx)
+    await cog.share_infos.callback(cog, info_ctx)
 
     assert "désactivé" in off.texts[-1]
     assert all("désactivé" in ctx.texts[-1] for ctx in [*blocked, draw_ctx, info_ctx])
@@ -855,7 +858,7 @@ async def test_off_and_on_are_restricted(cog):
 def test_commands_registered_on_the_bot_prefix_group(bot):
     group = bot.get_command("santa")
 
-    assert {c.name for c in group.commands} == {"signup", "signup-close", "test", "draw", "status", "retry", "info", "remind", "thanks", "ask", "close", "on", "off"}
+    assert {c.name for c in group.commands} == {"signup", "signup-close", "test", "draw", "status", "retry", "infos", "send-infos", "vote", "vote-close", "remind", "thanks", "ask", "close", "on", "off"}
     assert not bot.tree.get_commands()  # plus aucune slash command
     assert list(bot.get_command("santa draw").clean_params) == ["message_url", "emoji"]
     assert list(bot.get_command("santa test").clean_params) == ["user"]
@@ -1220,7 +1223,7 @@ def board(bot, monkeypatch):
     return channel
 
 
-async def press(bot, channel, user, label, custom_id=None):
+async def press(bot, channel, user, label=None, custom_id=None, values=()):
     """Clic sur un bouton : les deux cogs l'entendent. Renvoie les réponses privées."""
     answers = []
 
@@ -1232,7 +1235,7 @@ async def press(bot, channel, user, label, custom_id=None):
         answers.append(text)
 
     custom_id = custom_id or next(b.custom_id for b in channel.view.children if b.label == label)
-    interaction = SimpleNamespace(user=user, data={"custom_id": custom_id}, response=SimpleNamespace(defer=defer),
+    interaction = SimpleNamespace(user=user, data={"custom_id": custom_id, "values": list(values)}, response=SimpleNamespace(defer=defer),
                                   edit_original_response=channel.edit, followup=SimpleNamespace(send=reply))
     for cog in ("SecretSanta", "SecretAid"):
         await bot.get_cog(cog).on_interaction(interaction)
@@ -1345,6 +1348,132 @@ async def test_the_aid_draw_avoids_the_last_santa_too(cog, aid, bot):
 
 
 async def test_a_crowded_signup_message_fits_in_an_embed():
-    signup = exchanges.Signup(1, "santa", 1, 1, 1, "S" * 60, "x" * 500, 0, 9e9, False)
-    embed = exchanges.signup_box(SANTA, signup, ["*" * 32] * 200)["embed"]
+    signup = exchanges.Signup(1, "santa", 1, 1, 1, "S" * 60, "x" * 500, 0, 9e9, "", "", "", "", False)
+    embed = exchanges.signup_box(SANTA, signup, ["*" * 32] * 200, "$$")["embed"]
     assert len(embed.description) <= 4096 and "160 autres" in embed.description and len(embed.title) <= 256
+
+
+# =========================
+# INFOS ET VOTE DE LA RÉVÉLATION
+# =========================
+
+async def infos_of(cog, guild, user):
+    ctx = FakeCtx(guild, user, authorized=guild is None)  # en MP, l'identité compte ; sur le serveur, tout le monde a le droit
+    await cog.infos.callback(cog, ctx)
+    return ctx.texts[0]
+
+
+async def test_infos_fill_up_from_the_signups_to_the_reveal(aid, bot, board):
+    users = make_users(4)
+    guild, _url = setup_server(bot, users)
+    ctx = FakeCtx(guild, users[0])
+    ctx.channel = board
+    assert "Pas de Secret Aid" in await infos_of(aid, guild, users[1])
+
+    await aid.signup.callback(aid, ctx)
+    assert "`$$aid infos`" in board.message
+    for user in users[:3]:
+        await press(bot, board, user, "Je participe")
+    text = await infos_of(aid, guild, users[3])  # même sans être inscrit
+    assert "Inscriptions ouvertes" in text and "à la fin de l'Aïd" in text and "**3 participants**\nPseudo0, Pseudo1, Pseudo2" in text
+    assert "Inscriptions ouvertes" in await infos_of(aid, None, users[1])  # en MP : l'échange où l'on est inscrit
+    assert "Pas de Secret Aid" in await infos_of(aid, None, users[3])
+    signup = aid.store.pending_signup("aid", GUILD_ID)
+    aid.store.set_signup_infos(signup.id, "Aïd 2027", "20 euros", "sur place", "fin mars", "")
+    await aid.signup_close.callback(aid, ctx)
+
+    await aid.draw.callback(aid, ctx)
+    await ctx.views[-1].confirm.callback(FakeInteraction(guild, users[0]))
+    text = await infos_of(aid, guild, users[1])
+    assert "Aïd 2027" in text and "20 euros" in text and "fin mars" in text and "tirage est fait" in text  # réglées avant le tirage, gardées après
+
+    await aid.vote.callback(aid, ctx, dates="samedi, 21 h ; dimanche, 15 h ;")
+    assert "Vote pour la date" in await infos_of(aid, guild, users[1])
+    await press(bot, board, users[1], custom_id="reveal:1:dates", values=["1"])
+    await press(bot, board, users[1], custom_id="reveal:1:lieux", values=["1"])
+    await aid.vote_close.callback(aid, ctx)
+    text = await infos_of(aid, guild, users[1])
+    assert "Date** : dimanche, 15 h" in text and "Lieu** : IRL" in text and "Vote pour" not in text
+    await aid.finish(latest(aid), "closed")
+    assert "Pas de Secret Aid" in await infos_of(aid, guild, users[1])
+
+
+@pytest.fixture
+async def voting(cog, bot, board):
+    """Un vote ouvert entre trois participants ; un quatrième membre n'en est pas."""
+    users = make_users(4)
+    await full_draw(cog, bot, users[:3])
+    await run_info(cog, users[:3])
+    await cog.open_vote(FakeGuild(users), board, latest(cog), ["samedi", " dimanche ", "samedi", ""], 24)
+    return users
+
+
+async def test_participants_pick_several_dates_and_places(cog, bot, board, voting):
+    async def choose(user, menu, *values):
+        (answer,) = await press(bot, board, user, custom_id=f"reveal:1:{menu}", values=values)
+        return answer
+
+    assert [option.label for option in board.view.children[0].options] == ["samedi", "dimanche"]
+    assert "reste à choisir vocal" in await choose(voting[0], "dates", "0", "1")
+    assert "samedi, dimanche, En vocal, IRL" in await choose(voting[0], "lieux", "0", "1")  # l'autre menu garde ses choix
+    await choose(voting[1], "dates", "1")
+    await choose(voting[2], "dates", "0")
+    assert "vide" in await choose(voting[2], "dates")  # tout décocher retire le vote
+    assert "pour les participants" in await choose(voting[3], "dates", "0")
+    assert "**1** · samedi" in board.message and "**2** · dimanche" in board.message and "2 sur 3 ont voté" in board.message
+    assert all(p.informed for p in cog.store.people(latest(cog).id))
+
+    assert await cog.close_vote(cog.store.vote(1)) == "dimanche, En vocal"
+
+    draw = latest(cog)
+    assert (draw.date, draw.place, draw.budget) == ("dimanche", "En vocal", exchanges.BUDGET)
+    assert not any(p.informed for p in cog.store.people(draw.id))  # les nouvelles infos sont à renvoyer
+    assert "c’est décidé" in board.message and board.view is None
+    assert "fermé" in await choose(voting[2], "dates", "0")
+
+
+async def test_a_vote_closes_by_itself_and_an_empty_one_changes_nothing(cog, board, voting, monkeypatch):
+    before = latest(cog)
+    monkeypatch.setattr(exchanges.time, "time", lambda now=cog.store.vote(1).ends_at + 1: now)
+
+    await cog.close_expired()
+
+    assert cog.store.vote(1).closed and latest(cog) == before
+    assert "Personne n'a voté" in board.message and all(p.informed for p in cog.store.people(before.id))
+
+
+async def test_ending_the_draw_ends_its_vote_without_setting_a_date(cog, bot, board, voting):
+    await press(bot, board, voting[0], custom_id="reveal:1:dates", values=["1"])
+    draw = latest(cog)
+
+    await cog.finish(draw, "cancelled")
+
+    assert cog.store.vote(1).closed and cog.store.draw(draw.id).date == draw.date
+    assert "terminé" in board.message and board.view is None
+
+
+async def test_impossible_votes_are_refused(cog, board, voting):
+    guild, draw = FakeGuild(voting), latest(cog)
+    with pytest.raises(ExchangeError, match="déjà ouvert"):
+        await cog.open_vote(guild, board, draw, ["lundi"], 24)
+    await cog.close_vote(cog.store.vote(1))
+    for dates, hours, reason in (([" "], 24, "dates"), ([str(i) for i in range(11)], 24, "dates"), (["x" * 101], 24, "100"), (["lundi"], 0, "durée")):
+        with pytest.raises(ExchangeError, match=reason):
+            await cog.open_vote(guild, board, draw, dates, hours)
+    with pytest.raises(ExchangeError, match="refusé"):
+        await cog.open_vote(guild, SignupChannel(failure=http_error(discord.Forbidden)), draw, ["lundi"], 24)
+    assert cog.store.last_vote(draw.id).id == 1  # rien n'est resté
+
+
+def test_a_database_from_the_previous_version_gains_the_new_columns(shameless_db_path):
+    store = ExchangeStore(shameless_db_path)
+    draw_id = store.create("santa", GUILD_ID, "S", [Participant(1, "a"), Participant(2, "b")], {1: 2, 2: 1})
+    with sqlite3.connect(shameless_db_path) as conn:
+        conn.execute("ALTER TABLE exchange_draws DROP COLUMN place")
+        for column in ("budget", "delivery", "date", "place"):
+            conn.execute(f"ALTER TABLE exchange_signups DROP COLUMN {column}")
+
+    again = ExchangeStore(shameless_db_path)
+
+    assert again.draw(draw_id).place == "" and again.pairs(draw_id) == {1: 2, 2: 1}
+    assert again.open_signup("aid", GUILD_ID, 1, "A", "", 24).budget == exchanges.BUDGET

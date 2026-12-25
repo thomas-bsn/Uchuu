@@ -360,10 +360,10 @@ async def test_messages_go_to_the_chosen_people(santa, inbox):
 
     assert (await send(template="libre", content="Rendez-vous à 20 h", user_ids=["2", "4"])).status_code == 202
     assert [inbox[i][-1] == "Rendez-vous à 20 h" for i in (1, 2, 3, 4)] == [False, True, False, True]
-    await santa.on_draw(draw, "/infos", "PUT", json={"name": "Noël", "budget": "10 euros", "delivery": "", "date": "le 24"})
+    await santa.on_draw(draw, "/infos", "PUT", json={"name": "Noël", "budget": "10 euros", "delivery": "", "date": "le 24", "place": ""})
     for _ in range(2):  # renvoyables à tous après un changement
         assert (await send(template="infos")).status_code == 202
-    assert all("10 euros" in inbox[i][-1] and "le 24" in inbox[i][-1] and "Livraison" not in inbox[i][-1] for i in (1, 2, 3, 4))
+    assert all("10 euros" in inbox[i][-1] and "le 24" in inbox[i][-1] and "Livraison** : pas encore décidé" in inbox[i][-1] for i in (1, 2, 3, 4))
     for body in ({"content": " ", "user_ids": ["1"]}, {"content": "salut"}):
         assert (await send(template="libre", **body)).status_code == 409
 
@@ -482,6 +482,9 @@ async def test_signups_from_the_page_until_the_draw(santa, bot, monkeypatch):
         santa.cog.store.join(signup_id, i, f"p{i}")
 
     signup = (await santa.page())["signup"]
+    infos = {"name": "Secret Santa 2027", "budget": "15 euros", "delivery": "", "date": "le 26", "place": "chez p1"}
+    assert (await santa.admin.put(url, json=infos)).status_code == 204
+    assert (await santa.page())["signup"]["place"] == "chez p1"
     assert signup["open"] and signup["channel"] == "annonces" and [p["id"] for p in signup["people"]] == ["1", "2", "3"]
     assert "encore ouvertes" in (await santa.draw()).json()["detail"]
 
@@ -531,3 +534,54 @@ async def test_the_signup_test_has_working_buttons_and_saves_nothing(admin, bot,
 
     assert shown["view"] is None and "fermées" in shown["embed"].title and "TEST" in shown["content"]
     assert aid.cog.store.pending_signup("aid", aid.guild) is None
+
+
+async def test_the_reveal_vote_from_the_page(santa, bot, inbox, monkeypatch):
+    posted = []
+
+    async def show(**message):
+        posted.append(message)
+        return SimpleNamespace(id=4000)
+
+    granted = SimpleNamespace(view_channel=True, send_messages=True, embed_links=True, attach_files=True)
+    channel = SimpleNamespace(id=20, name="annonces", send=show, permissions_for=lambda _me: granted, get_partial_message=lambda _id: SimpleNamespace(edit=show))
+    bot.guilds[0].text_channels = [channel]
+    monkeypatch.setattr(bot, "get_channel", lambda _id: channel)
+    await santa.draw()
+    draw = (await santa.page())["current"]
+    vote = lambda **body: santa.on_draw(draw, "/vote", json={"channel_id": "20", "dates": ["samedi", "dimanche"], **body})  # noqa: E731
+
+    assert (await vote(dates=[" "])).status_code == 409 and (await vote(channel_id="99")).status_code == 409
+    assert (await vote()).status_code == 204
+    santa.cog.store.cast(santa.cog.store.last_vote(draw).id, 1, dates=[1], places=[1])
+    shown = (await santa.page())["vote"]
+    assert shown["open"] and shown["voters"] == 1 and shown["leading"] == "dimanche, IRL"
+    assert (await santa.on_draw(draw, "/vote/close")).status_code == 204
+    assert (await santa.on_draw(draw, "/vote/close")).status_code == 409
+
+    await santa.on_draw(draw, "/messages", json={"template": "infos"})
+    assert all("dimanche" in inbox[i][-1] and "IRL" in inbox[i][-1] for i in (1, 2, 3, 4))
+
+
+async def test_the_vote_test_has_working_menus_and_saves_nothing(admin, bot, inbox):
+    aid = Exchange(admin, bot, "aid")
+    shown, answers = {}, []
+
+    async def show(content=None, **message):
+        shown.update(message, content=content)
+        return SimpleNamespace(edit=show)
+
+    async def reply(text, ephemeral):
+        answers.append(text)
+
+    granted = SimpleNamespace(view_channel=True, send_messages=True, embed_links=True, attach_files=True)
+    bot.guilds[0].text_channels = [SimpleNamespace(id=20, name="essais", send=show, permissions_for=lambda _me: granted)]
+    assert (await admin.post(f"{aid.url}/tests/vote", json={"channel_id": "20"})).status_code == 200
+    click = SimpleNamespace(user=SimpleNamespace(id=77), response=SimpleNamespace(edit_message=show), followup=SimpleNamespace(send=reply))
+    dates, _places, finish = shown["view"].children
+    dates._values = ["1"]
+    await dates.callback(click)
+    assert "4 sur 6 ont voté" in shown["embed"].description and "dimanche, 15 h" in answers[0] and "TEST" in answers[0]
+    await finish.callback(click)
+
+    assert shown["view"] is None and "décidé" in shown["embed"].title and "TEST" in shown["content"]

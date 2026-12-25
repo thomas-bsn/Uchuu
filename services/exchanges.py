@@ -8,10 +8,12 @@ clôturé : ni commande, ni page /admin, ni log. Seul `ExchangeStore.pairs` lit 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import secrets
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -29,6 +31,8 @@ MAX_CHOICES = 25  # noms dans un menu Discord
 MAX_NAMES = 40  # inscrits affichés dans le message : un cadre Discord s'arrête à 4096 caractères
 SIGNUP_HOURS = 24
 MAX_SIGNUP_HOURS = 168
+MAX_DATES = 10
+PLACES = ("En vocal", "IRL")
 SIGNUP_TEXT = "Chacun offre un cadeau à une personne tirée au sort, et personne ne sait qui offre à qui."
 # Pause entre deux MP : discord.py gère les 429, mais l'envoi en rafale de MP à des inconnus
 # est ce qui fait flagger un bot par l'anti-spam de Discord.
@@ -54,12 +58,15 @@ class Kind:
     colour: int
     poster: Callable[..., tuple[bytes, str]]
     thanks: str
+    reveal: str  # la révélation, tant que la date n'est pas votée
 
 
 SANTA = Kind("santa", "Secret Santa", "🎅", 0xD8484F, cadeau_santa,
-             "Tout le monde a joué le jeu. On remet ça l'année prochaine, encore plus nombreux.")
+             "Tout le monde a joué le jeu. On remet ça l'année prochaine, encore plus nombreux.",
+             "à la fin de Noël")
 AID = Kind("aid", "Secret Aid", "🌙", 0x1F9D6B, cadeau_aid,
-           "Aïd moubarak ! Tout le monde a joué le jeu. On remet ça au prochain Aïd, encore plus nombreux.")
+           "Aïd moubarak ! Tout le monde a joué le jeu. On remet ça au prochain Aïd, encore plus nombreux.",
+           "à la fin de l'Aïd")
 KINDS = {kind.key: kind for kind in (SANTA, AID)}
 
 
@@ -81,6 +88,7 @@ class Draw:
     budget: str
     delivery: str
     date: str
+    place: str
     manual: bool  # tirage passé, saisi à la main
 
 
@@ -97,11 +105,35 @@ class Signup:
     text: str
     created_at: float
     ends_at: float
+    budget: str
+    delivery: str
+    date: str
+    place: str
     closed: bool
 
     @property
     def open(self) -> bool:
         return not self.closed and time.time() < self.ends_at
+
+
+@dataclass(frozen=True)
+class Vote:
+    """Le vote pour la date et le lieu de la révélation. Un bulletin : {user_id: (dates, lieux)}, en numéros."""
+
+    id: int
+    draw_id: int
+    channel_id: int
+    message_id: int | None
+    dates: list[str]
+    ends_at: float
+    closed: bool
+
+    @property
+    def open(self) -> bool:
+        return not self.closed and time.time() < self.ends_at
+
+
+Ballots = dict[int, tuple[list[int], list[int]]]
 
 
 @dataclass(frozen=True)
@@ -146,20 +178,27 @@ def signup_view(kind: Kind, key: str, timeout: float | None = None) -> discord.u
     return view
 
 
-def signup_box(kind: Kind, signup: Signup, names: list[str]) -> dict[str, Any]:
-    """Le texte et les boutons, à jour. L'affiche ne change pas : on n'y touche pas en modifiant le message."""
-    count = f"**{len(names)} participant{'s' if len(names) > 1 else ''}**" if names else "**Personne pour l'instant**"
+def _listed(names: list[str]) -> str:
+    if not names:
+        return "👥 **Personne pour l'instant**"
     shown = ", ".join(discord.utils.escape_markdown(name) for name in names[:MAX_NAMES])
-    listed = count + (f"\n{shown}" if names else "") + (f" … et {len(names) - MAX_NAMES} autres" if len(names) > MAX_NAMES else "")
+    more = f" … et {len(names) - MAX_NAMES} autres" if len(names) > MAX_NAMES else ""
+    return f"👥 **{len(names)} participant{'s' if len(names) > 1 else ''}**\n{shown}{more}"
+
+
+def signup_box(kind: Kind, signup: Signup, names: list[str], prefix: str) -> dict[str, Any]:
+    """Le texte et les boutons, à jour. L'affiche ne change pas : on n'y touche pas en modifiant le message."""
+    listed = _listed(names)
     if signup.open:
-        text = f"{signup.text}\n\n⏳ Les inscriptions ferment <t:{int(signup.ends_at)}:R>\n\n{listed}"
+        text = (f"{signup.text}\n\n⏳ Les inscriptions ferment <t:{int(signup.ends_at)}:R>\n"
+                f"ℹ️ Budget, date, lieu : tape `{prefix}{kind.key} infos`\n\n{listed}")
         return {**_box(kind, f"{kind.emoji} {signup.name} : qui participe ?", text), "view": signup_view(kind, f"inscription:{signup.id}")}
     return {**_box(kind, f"{kind.emoji} {signup.name} : inscriptions fermées", f"🎁 Le tirage arrive en MP.\n\n{listed}"), "view": None}
 
 
-async def signup_message(kind: Kind, signup: Signup) -> dict[str, Any]:
+async def signup_message(kind: Kind, signup: Signup, prefix: str) -> dict[str, Any]:
     file = await affiche(kind.poster, kind.title, SIGNUP_INTRO, alt=f"Inscris-toi au {kind.title}")
-    return {**signup_box(kind, signup, []), **({"file": file} if file else {})}
+    return {**signup_box(kind, signup, [], prefix), **({"file": file} if file else {})}
 
 
 def signup_answer(kind: Kind, signup: Signup, joining: bool, changed: bool) -> str:
@@ -171,9 +210,84 @@ def signup_answer(kind: Kind, signup: Signup, joining: bool, changed: bool) -> s
     return "👋 Tu ne participes plus. Tu peux revenir tant que les inscriptions sont ouvertes." if changed else "👌 Tu ne participais pas."
 
 
-def info_message(kind: Kind, draw: Draw) -> dict[str, Any]:
-    lines = (("💰 **Budget**", draw.budget), ("📦 **Livraison**", draw.delivery), ("🎙️ **Révélation**", draw.date))
-    return _box(kind, "🎁 Ton cadeau, en pratique", "\n".join(f"{label} : {value}" for label, value in lines if value))
+def _count(choices: list[list[int]], total: int) -> list[int]:
+    found = Counter(index for chosen in choices for index in chosen)
+    return [found[index] for index in range(total)]
+
+
+def vote_result(vote: Vote, ballots: Ballots) -> tuple[str | None, str | None]:
+    """(date, lieu) en tête ; None pour ce que personne n'a choisi. À égalité, le premier proposé."""
+    def first(labels, choices: list[list[int]]) -> str | None:
+        counts = _count(choices, len(labels))
+        return labels[counts.index(max(counts))] if any(counts) else None
+
+    return first(vote.dates, [b[0] for b in ballots.values()]), first(PLACES, [b[1] for b in ballots.values()])
+
+
+def vote_view(vote: Vote, key: str, timeout: float | None = None) -> discord.ui.View:
+    view = discord.ui.View(timeout=timeout)
+    for name, placeholder, labels in (("dates", "📅 Les dates qui te vont", vote.dates), ("lieux", "📍 En vocal ou IRL ?", PLACES)):
+        view.add_item(discord.ui.Select(
+            custom_id=f"{key}:{name}", placeholder=placeholder, min_values=0, max_values=len(labels),
+            options=[discord.SelectOption(label=label, value=str(index)) for index, label in enumerate(labels)]))
+    return view
+
+
+def vote_box(kind: Kind, draw: Draw, vote: Vote, ballots: Ballots, total: int) -> dict[str, Any]:
+    """Le vote à jour, décompte compris. L'affiche du message ne change pas."""
+    if draw.status != "open":
+        return {**_box(kind, f"{kind.emoji} {draw.name} : vote fermé", "Ce tirage est terminé."), "view": None}
+
+    def lines(labels, choices) -> str:
+        return "\n".join(f"**{count}** · {discord.utils.escape_markdown(label)}" for label, count in zip(labels, _count(choices, len(labels))))
+
+    voters = sum(bool(dates or places) for dates, places in ballots.values())
+    counts = (f"📅 **Quand**\n{lines(vote.dates, [b[0] for b in ballots.values()])}\n\n"
+              f"📍 **Où**\n{lines(PLACES, [b[1] for b in ballots.values()])}\n\n🗳️ {voters} sur {total} ont voté")
+    if vote.open:
+        text = f"Prends tout ce qui te va : plusieurs dates, et vocal, IRL ou les deux.\n⏳ Le vote ferme <t:{int(vote.ends_at)}:R>\n\n{counts}"
+        return {**_box(kind, f"{kind.emoji} {draw.name} : on ouvre quand ?", text), "view": vote_view(vote, f"reveal:{vote.id}")}
+    result = vote_result(vote, ballots)
+    text = f"🎙️ **Révélation** : {discord.utils.escape_markdown(', '.join(filter(None, result)))}" if any(result) else "Personne n'a voté : rien ne change."
+    return {**_box(kind, f"{kind.emoji} {draw.name} : {'c’est décidé' if any(result) else 'vote fermé'}", f"{text}\n\n{counts}"), "view": None}
+
+
+async def vote_message(kind: Kind, draw: Draw, vote: Vote, total: int) -> dict[str, Any]:
+    file = await affiche(kind.poster, "les cadeaux ?", "On ouvre quand", alt="On ouvre quand les cadeaux ?")
+    return {**vote_box(kind, draw, vote, {}, total), **({"file": file} if file else {})}
+
+
+def vote_answer(vote: Vote, ballot: tuple[list[int], list[int]]) -> str:
+    if not vote.open:
+        return "🔒 Le vote est fermé."
+    dates, places = ballot
+    chosen = [vote.dates[i] for i in dates], [PLACES[i] for i in places]
+    if not any(chosen):
+        return "👌 Ton vote est vide, il ne compte pas."
+    missing = "" if all(chosen) else "\nIl te reste à choisir " + ("la date." if places else "vocal ou IRL.")
+    return f"🗳️ C'est noté : {discord.utils.escape_markdown(', '.join(chosen[0] + chosen[1]))}.{missing}"
+
+
+def default_draw(kind: Kind, guild_id: int, name: str) -> Draw:
+    """Les infos de départ, quand aucun tirage n'a encore eu lieu. Son numéro n'existe pas en base."""
+    return Draw(TEST_DRAW_ID, kind.key, guild_id, name, None, 0, "open", BUDGET, DELIVERY, kind.reveal, "", False)
+
+
+def info_message(kind: Kind, exchange: Draw | Signup, names: list[str], prefix: str, vote: Vote | None = None) -> dict[str, Any]:
+    """Tout ce qu'on sait à ce moment-là, des inscriptions à la révélation."""
+    if isinstance(exchange, Draw):
+        state = "🎁 Le tirage est fait : le nom de la personne à qui offrir est dans tes MP."
+    elif exchange.open:
+        state = f"📝 Inscriptions ouvertes dans <#{exchange.channel_id}>, elles ferment <t:{int(exchange.ends_at)}:R>."
+    else:
+        state = "📝 Inscriptions fermées, le tirage arrive."
+    lines = (("💰 **Budget**", exchange.budget), ("📦 **Livraison**", exchange.delivery), ("📅 **Date**", exchange.date), ("📍 **Lieu**", exchange.place))
+    parts = [state, "\n".join(f"{label} : {value or 'pas encore décidé'}" for label, value in lines)]
+    if vote and vote.open:
+        parts.append(f"🗳️ Vote pour la date et le lieu en cours dans <#{vote.channel_id}>, fin <t:{int(vote.ends_at)}:R>.")
+    message = _box(kind, f"{kind.emoji} {exchange.name} : les infos", "\n\n".join([*parts, _listed(names)]))
+    message["embed"].set_footer(text=f"Pour les revoir : {prefix}{kind.key} infos")
+    return message
 
 
 def remind_message(kind: Kind, days: int) -> dict[str, Any]:
@@ -323,8 +437,9 @@ def draw_pairs(ids: list[int], forbidden: set[tuple[int, int]] = frozenset(), rn
 # PERSISTANCE
 # =========================
 
-_SIGNUP = "id, kind, guild_id, channel_id, message_id, name, text, created_at, ends_at, closed"
-_DRAW = "id, kind, guild_id, name, organizer_id, created_at, status, budget, delivery, date, manual"
+_SIGNUP = "id, kind, guild_id, channel_id, message_id, name, text, created_at, ends_at, budget, delivery, date, place, closed"
+_VOTE = "id, draw_id, channel_id, message_id, dates, ends_at, closed"
+_DRAW = "id, kind, guild_id, name, organizer_id, created_at, status, budget, delivery, date, place, manual"
 
 
 class ExchangeStore(SqliteStore):
@@ -343,6 +458,7 @@ class ExchangeStore(SqliteStore):
             budget       TEXT NOT NULL,
             delivery     TEXT NOT NULL,
             date         TEXT NOT NULL,
+            place        TEXT NOT NULL DEFAULT '',
             manual       INTEGER NOT NULL DEFAULT 0
         )
         """,
@@ -370,6 +486,10 @@ class ExchangeStore(SqliteStore):
             text       TEXT NOT NULL,
             created_at REAL NOT NULL,
             ends_at    REAL NOT NULL,
+            budget     TEXT NOT NULL DEFAULT '',
+            delivery   TEXT NOT NULL DEFAULT '',
+            date       TEXT NOT NULL DEFAULT '',
+            place      TEXT NOT NULL DEFAULT '',
             closed     INTEGER NOT NULL DEFAULT 0
         )
         """,
@@ -380,6 +500,27 @@ class ExchangeStore(SqliteStore):
             user_id   INTEGER NOT NULL,
             name      TEXT NOT NULL,
             PRIMARY KEY (signup_id, user_id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS exchange_votes (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            draw_id    INTEGER NOT NULL,
+            channel_id INTEGER NOT NULL,
+            message_id INTEGER,
+            dates      TEXT NOT NULL,  -- liste JSON
+            ends_at    REAL NOT NULL,
+            closed     INTEGER NOT NULL DEFAULT 0
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS exchange_one_vote ON exchange_votes (draw_id) WHERE NOT closed",
+        """
+        CREATE TABLE IF NOT EXISTS exchange_ballots (
+            vote_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            dates   TEXT NOT NULL DEFAULT '[]',  -- numéros choisis, liste JSON
+            places  TEXT NOT NULL DEFAULT '[]',
+            PRIMARY KEY (vote_id, user_id)
         )
         """,
         "CREATE TABLE IF NOT EXISTS exchange_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -394,6 +535,11 @@ class ExchangeStore(SqliteStore):
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                for table in ("exchange_draws", "exchange_signups"):  # base d'une version sans ces colonnes
+                    known = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+                    for column in ("budget", "delivery", "date", "place"):
+                        if column not in known:
+                            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
                 if conn.execute("INSERT OR IGNORE INTO exchange_settings VALUES ('santa_imported', '1')").rowcount:
                     self._import_old_santa(conn)
                 conn.execute("COMMIT")
@@ -453,6 +599,7 @@ class ExchangeStore(SqliteStore):
         budget: str = BUDGET,
         delivery: str = DELIVERY,
         date: str = "",
+        place: str = "",
         manual: bool = False,
     ) -> int | None:
         """Enregistre le tirage en une transaction. None si un tirage est déjà ouvert : rien n'est alors écrit."""
@@ -460,9 +607,9 @@ class ExchangeStore(SqliteStore):
             conn.execute("BEGIN IMMEDIATE")
             try:
                 cur = conn.execute(
-                    "INSERT OR IGNORE INTO exchange_draws (kind, guild_id, name, organizer_id, created_at, status, budget, delivery, date, manual)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (kind, guild_id, name, organizer_id, time.time(), "closed" if manual else "open", budget, delivery, date, manual),
+                    "INSERT OR IGNORE INTO exchange_draws (kind, guild_id, name, organizer_id, created_at, status, budget, delivery, date, place, manual)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (kind, guild_id, name, organizer_id, time.time(), "closed" if manual else "open", budget, delivery, date, place, manual),
                 )
                 if cur.rowcount != 1:
                     conn.execute("ROLLBACK")
@@ -517,13 +664,15 @@ class ExchangeStore(SqliteStore):
 
     # --- Inscriptions ---
 
-    def open_signup(self, kind: str, guild_id: int, channel_id: int, name: str, text: str, hours: float) -> Signup | None:
+    def open_signup(self, kind: str, guild_id: int, channel_id: int, name: str, text: str, hours: float, *, budget: str = BUDGET,
+                    delivery: str = DELIVERY, date: str = "", place: str = "") -> Signup | None:
         """None si des inscriptions sont déjà ouvertes."""
         now = time.time()
         with self._conn() as conn:
             cur = conn.execute(
-                "INSERT OR IGNORE INTO exchange_signups (kind, guild_id, channel_id, name, text, created_at, ends_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (kind, guild_id, channel_id, name, text, now, now + hours * 3600))
+                "INSERT OR IGNORE INTO exchange_signups (kind, guild_id, channel_id, name, text, created_at, ends_at, budget, delivery, date, place)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (kind, guild_id, channel_id, name, text, now, now + hours * 3600, budget, delivery, date, place))
         return self.signup(cur.lastrowid) if cur.rowcount == 1 else None
 
     def _signups(self, where: str, args: tuple) -> list[Signup]:
@@ -539,6 +688,11 @@ class ExchangeStore(SqliteStore):
         signup = next(iter(self._signups("kind = ? AND guild_id = ?", (kind, guild_id))), None)
         draw = self.latest(kind, guild_id)
         return None if signup and draw and draw.created_at > signup.created_at else signup
+
+    def signed_up(self, kind: str, user_id: int) -> Signup | None:
+        """Les inscriptions en attente où figure cette personne."""
+        found = self._signups("kind = ? AND id IN (SELECT signup_id FROM exchange_signup_members WHERE user_id = ?)", (kind, user_id))
+        return next((s for s in found if self.pending_signup(kind, s.guild_id) == s), None)
 
     def expired_signups(self, kind: str) -> list[Signup]:
         return self._signups("kind = ? AND NOT closed AND ends_at <= ?", (kind, time.time()))
@@ -573,6 +727,56 @@ class ExchangeStore(SqliteStore):
             rows = conn.execute("SELECT user_id, name FROM exchange_signup_members WHERE signup_id = ?", (signup_id,)).fetchall()
         return sorted((Participant(*row) for row in rows), key=lambda p: p.name.casefold())
 
+    # --- Vote de la révélation ---
+
+    def open_vote(self, draw_id: int, channel_id: int, dates: list[str], hours: float) -> Vote | None:
+        """None si un vote est déjà ouvert pour ce tirage."""
+        with self._conn() as conn:
+            cur = conn.execute("INSERT OR IGNORE INTO exchange_votes (draw_id, channel_id, dates, ends_at) VALUES (?, ?, ?, ?)",
+                               (draw_id, channel_id, json.dumps(dates), time.time() + hours * 3600))
+        return self.vote(cur.lastrowid) if cur.rowcount == 1 else None
+
+    def _votes(self, where: str, args: tuple) -> list[Vote]:
+        with self._conn() as conn:
+            rows = conn.execute(f"SELECT {_VOTE} FROM exchange_votes WHERE {where} ORDER BY id DESC", args).fetchall()
+        return [Vote(*row[:4], json.loads(row[4]), row[5], bool(row[6])) for row in rows]
+
+    def vote(self, vote_id: int) -> Vote | None:
+        return next(iter(self._votes("id = ?", (vote_id,))), None)
+
+    def last_vote(self, draw_id: int) -> Vote | None:
+        return next(iter(self._votes("draw_id = ?", (draw_id,))), None)
+
+    def expired_votes(self, kind: str) -> list[Vote]:
+        return self._votes("NOT closed AND ends_at <= ? AND draw_id IN (SELECT id FROM exchange_draws WHERE kind = ?)", (time.time(), kind))
+
+    def set_vote_message(self, vote_id: int, message_id: int) -> None:
+        with self._conn() as conn:
+            conn.execute("UPDATE exchange_votes SET message_id = ? WHERE id = ?", (message_id, vote_id))
+
+    def delete_vote(self, vote_id: int) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM exchange_votes WHERE id = ?", (vote_id,))
+
+    def cast(self, vote_id: int, user_id: int, *, dates: list[int] | None = None, places: list[int] | None = None) -> None:
+        """Un menu à la fois : l'autre garde ses choix. Sans effet sur un vote fermé."""
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM exchange_votes WHERE id = ? AND NOT closed AND ends_at > ?", (vote_id, time.time())).fetchone():
+                conn.execute("INSERT OR IGNORE INTO exchange_ballots (vote_id, user_id) VALUES (?, ?)", (vote_id, user_id))
+                conn.execute("UPDATE exchange_ballots SET dates = COALESCE(?, dates), places = COALESCE(?, places) WHERE vote_id = ? AND user_id = ?",
+                             (*(None if chosen is None else json.dumps(sorted(chosen)) for chosen in (dates, places)), vote_id, user_id))
+            conn.execute("COMMIT")
+
+    def ballots(self, vote_id: int) -> Ballots:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT user_id, dates, places FROM exchange_ballots WHERE vote_id = ?", (vote_id,)).fetchall()
+        return {user_id: (json.loads(dates), json.loads(places)) for user_id, dates, places in rows}
+
+    def close_vote(self, vote_id: int) -> bool:
+        with self._conn() as conn:
+            return conn.execute("UPDATE exchange_votes SET closed = 1 WHERE id = ? AND NOT closed", (vote_id,)).rowcount == 1
+
     def _mark(self, column: str, draw_id: int, user_id: int) -> None:
         with self._conn() as conn:
             conn.execute(f"UPDATE exchange_participants SET {column} = ? WHERE draw_id = ? AND user_id = ?", (time.time(), draw_id, user_id))
@@ -583,10 +787,21 @@ class ExchangeStore(SqliteStore):
     def mark_informed(self, draw_id: int, user_id: int) -> None:
         self._mark("info_sent_at", draw_id, user_id)
 
-    def set_infos(self, draw_id: int, name: str, budget: str, delivery: str, date: str) -> None:
+    def set_infos(self, draw_id: int, name: str, budget: str, delivery: str, date: str, place: str) -> None:
+        """Des infos qui changent sont à renvoyer : plus personne n'est noté comme les ayant reçues."""
         with self._conn() as conn:
-            conn.execute("UPDATE exchange_draws SET name = ?, budget = ?, delivery = ?, date = ? WHERE id = ?",
-                         (name, budget, delivery, date, draw_id))
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("UPDATE exchange_participants SET info_sent_at = NULL WHERE draw_id = ? AND EXISTS"
+                         " (SELECT 1 FROM exchange_draws WHERE id = ? AND (budget, delivery, date, place) != (?, ?, ?, ?))",
+                         (draw_id, draw_id, budget, delivery, date, place))
+            conn.execute("UPDATE exchange_draws SET name = ?, budget = ?, delivery = ?, date = ?, place = ? WHERE id = ?",
+                         (name, budget, delivery, date, place, draw_id))
+            conn.execute("COMMIT")
+
+    def set_signup_infos(self, signup_id: int, name: str, budget: str, delivery: str, date: str, place: str) -> None:
+        with self._conn() as conn:
+            conn.execute("UPDATE exchange_signups SET name = ?, budget = ?, delivery = ?, date = ?, place = ? WHERE id = ?",
+                         (name, budget, delivery, date, place, signup_id))
 
     def finish(self, draw_id: int, status: str) -> bool:
         """Clôture ou annule un tirage ouvert. Annuler efface les binômes : ils n'ont pas eu lieu."""

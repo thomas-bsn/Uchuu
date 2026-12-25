@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -26,6 +27,7 @@ import services.exchanges as exchanges
 from services.exchanges import (
     AID,
     KINDS,
+    MAX_DATES,
     MAX_SIGNUP_HOURS,
     MIN_PARTICIPANTS,
     SANTA,
@@ -41,6 +43,7 @@ from services.exchanges import (
     Participant,
     Person,
     Signup,
+    Vote,
     ask_message,
     cancelled_message,
     check_can_post,
@@ -55,6 +58,10 @@ from services.exchanges import (
     signup_box,
     signup_message,
     thanks_message,
+    vote_answer,
+    vote_box,
+    vote_message,
+    vote_result,
 )
 from shameless_config import ShamelessSettings
 
@@ -171,10 +178,10 @@ class PanelView(discord.ui.View):
     def add_modal(self, label: str, emoji: str, modal: type[discord.ui.Modal]) -> None:
         self._button(label, emoji, lambda interaction: interaction.response.send_modal(modal(self)))
 
-    async def run(self, interaction: discord.Interaction, command: commands.Command, *args) -> None:
+    async def run(self, interaction: discord.Interaction, command: commands.Command, *args, **kwargs) -> None:
         await interaction.response.defer()
         try:
-            await command(self.ctx, *args)
+            await command(self.ctx, *args, **kwargs)
         except Exception:
             logger.exception("échange : échec inattendu depuis le panneau")
             await self.ctx.send("❌ Erreur inattendue, voir les logs du bot.")
@@ -210,6 +217,18 @@ class SignupModal(discord.ui.Modal, title="Inscriptions"):
         await self.panel.run(interaction, self.panel.cog.signup, int(self.hours.value))
 
 
+class VoteModal(discord.ui.Modal, title="Vote pour la révélation"):
+    dates = discord.ui.TextInput(label="Dates proposées, une par ligne", style=discord.TextStyle.paragraph,
+                                 placeholder="samedi 2 janvier, 21 h\ndimanche 3 janvier, 15 h", max_length=1100)
+
+    def __init__(self, panel: PanelView):
+        super().__init__()
+        self.panel = panel
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await self.panel.run(interaction, self.panel.cog.vote, dates=self.dates.value)
+
+
 class RemindModal(discord.ui.Modal, title="Rappel"):
     days = discord.ui.TextInput(label="Jours avant l'échange", placeholder="13", max_length=3)
 
@@ -238,7 +257,7 @@ class ExchangeCog(commands.Cog):
         self.bot = bot
         self.store = ExchangeStore(settings.db_path)
         self._locks: dict[int, asyncio.Lock] = {}
-        self._signup_lock = asyncio.Lock()  # une modification du message à la fois : la dernière affiche le bon état
+        self._message_lock = asyncio.Lock()  # une modification du message à la fois : la dernière affiche le bon état
         self._closer: asyncio.Task | None = None
         self.reports: dict[int, dict] = {}  # dernier envoi par serveur, pour la page /admin
         # discord.py a déjà copié les commandes de la classe pour ce cog : l'autre garde les siennes
@@ -318,6 +337,25 @@ class ExchangeCog(commands.Cog):
 
         return await asyncio.to_thread(create)
 
+    async def _post(self, channel, message, undo) -> discord.Message:
+        """Poste un message suivi en base ; s'il ne part pas, `undo()` n'y laisse rien."""
+        try:
+            return await channel.send(**await message)
+        except BaseException as error:
+            await asyncio.to_thread(undo)
+            if isinstance(error, discord.HTTPException):
+                raise ExchangeError("Discord a refusé le message.")
+            raise
+
+    async def _update(self, posted: Signup | Vote, box: dict) -> None:
+        if not posted.message_id:
+            return
+        try:
+            channel = self.bot.get_channel(posted.channel_id) or await self.bot.fetch_channel(posted.channel_id)
+            await channel.get_partial_message(posted.message_id).edit(**box)
+        except (discord.HTTPException, aiohttp.ClientError, OSError) as error:  # message supprimé, ou panne : un clic le remettra à jour
+            logger.warning("%s : message non mis à jour (%s)", self.kind.title, type(error).__name__)
+
     async def open_signup(self, guild, channel, name: str, hours: int, text: str = SIGNUP_TEXT) -> Signup:
         """Poste le message d'inscription. S'il ne part pas, rien ne reste en base."""
         if not 1 <= hours <= MAX_SIGNUP_HOURS:
@@ -326,33 +364,22 @@ class ExchangeCog(commands.Cog):
         latest = await asyncio.to_thread(self.store.latest, self.kind.key, guild.id)
         if latest and latest.status == "open":
             raise ExchangeError(f"{latest.name} est encore en cours. Clôture-le d'abord.")
-        signup = await asyncio.to_thread(self.store.open_signup, self.kind.key, guild.id, channel.id, name, text, hours)
+        signup = await asyncio.to_thread(self.store.open_signup, self.kind.key, guild.id, channel.id, name, text, hours, date=self.kind.reveal)
         if signup is None:
             raise ExchangeError("Des inscriptions sont déjà ouvertes.")
-        try:
-            message = await channel.send(**await signup_message(self.kind, signup))
-        except BaseException as error:
-            await asyncio.to_thread(self.store.delete_signup, signup.id)
-            if isinstance(error, discord.HTTPException):
-                raise ExchangeError("Discord a refusé le message d'inscription.")
-            raise
+        message = await self._post(channel, signup_message(self.kind, signup, self.bot.command_prefix), lambda: self.store.delete_signup(signup.id))
         await asyncio.to_thread(self.store.set_signup_message, signup.id, message.id)
         logger.info("%s : inscriptions ouvertes pour %s h", self.kind.title, hours)
         return signup
 
     async def close_signup(self, signup: Signup) -> list[Participant]:
         """Ferme et retire les boutons. Les inscrits attendent le tirage, que l'organisateur lance."""
-        async with self._signup_lock:
+        async with self._message_lock:
             if not await asyncio.to_thread(self.store.close_signup, signup.id):
                 raise ExchangeError("Ces inscriptions sont déjà fermées.")
             signup = await asyncio.to_thread(self.store.signup, signup.id)
             people = await asyncio.to_thread(self.store.signup_people, signup.id)
-            if signup.message_id:
-                try:
-                    channel = self.bot.get_channel(signup.channel_id) or await self.bot.fetch_channel(signup.channel_id)
-                    await channel.get_partial_message(signup.message_id).edit(**signup_box(self.kind, signup, [p.name for p in people]))
-                except (discord.HTTPException, aiohttp.ClientError, OSError) as error:  # message supprimé, ou panne : un clic le remettra à jour
-                    logger.warning("%s : message d'inscription non mis à jour (%s)", self.kind.title, type(error).__name__)
+            await self._update(signup, signup_box(self.kind, signup, [p.name for p in people], self.bot.command_prefix))
         logger.info("%s : inscriptions fermées, %s participants", self.kind.title, len(people))
         return people
 
@@ -362,6 +389,56 @@ class ExchangeCog(commands.Cog):
                 await self.close_signup(signup)
             except ExchangeError:
                 pass  # fermées à la main entre-temps
+        for vote in await asyncio.to_thread(self.store.expired_votes, self.kind.key):
+            try:
+                await self.close_vote(vote)
+            except ExchangeError:
+                pass
+
+    async def open_vote(self, guild, channel, draw: Draw, dates: list[str], hours: int) -> None:
+        """Poste le vote de la révélation : les participants choisissent parmi `dates`, et vocal ou IRL."""
+        dates = list(dict.fromkeys(filter(None, (date.strip() for date in dates))))
+        if not 1 <= len(dates) <= MAX_DATES:
+            raise ExchangeError(f"Propose de 1 à {MAX_DATES} dates.")
+        if any(len(date) > 100 for date in dates):
+            raise ExchangeError("Une date fait 100 caractères au plus.")
+        if not 1 <= hours <= MAX_SIGNUP_HOURS:
+            raise ExchangeError(f"La durée va de 1 à {MAX_SIGNUP_HOURS} heures.")
+        check_can_post(guild, channel)
+        if draw.status != "open":
+            raise ExchangeError("Il faut un tirage en cours.")
+        vote = await asyncio.to_thread(self.store.open_vote, draw.id, channel.id, dates, hours)
+        if vote is None:
+            raise ExchangeError("Un vote est déjà ouvert.")
+        total = len(await asyncio.to_thread(self.store.people, draw.id))
+        message = await self._post(channel, vote_message(self.kind, draw, vote, total), lambda: self.store.delete_vote(vote.id))
+        await asyncio.to_thread(self.store.set_vote_message, vote.id, message.id)
+        logger.info("%s : vote de la révélation ouvert pour %s h", self.kind.title, hours)
+
+    async def close_vote(self, vote: Vote) -> str:
+        """Ferme et met la date et le lieu choisis dans les infos du tirage. L'organisateur les renvoie quand il veut."""
+        async with self._message_lock:
+            if not await asyncio.to_thread(self.store.close_vote, vote.id):
+                raise ExchangeError("Ce vote est déjà fermé.")
+            vote = await asyncio.to_thread(self.store.vote, vote.id)
+            draw = await asyncio.to_thread(self.store.draw, vote.draw_id)
+            ballots = await asyncio.to_thread(self.store.ballots, vote.id)
+            date, place = vote_result(vote, ballots) if draw.status == "open" else (None, None)
+            if date or place:
+                await asyncio.to_thread(self.store.set_infos, draw.id, draw.name, draw.budget, draw.delivery, date or draw.date, place or draw.place)
+            total = len(await asyncio.to_thread(self.store.people, draw.id))
+            await self._update(vote, vote_box(self.kind, draw, vote, ballots, total))
+        logger.info("%s : vote de la révélation fermé", self.kind.title)
+        return ", ".join(filter(None, [date, place]))
+
+    async def infos_message(self, exchange: Draw | Signup) -> dict:
+        def read():
+            if isinstance(exchange, Draw):
+                return self.store.people(exchange.id), self.store.last_vote(exchange.id)
+            return self.store.signup_people(exchange.id), None
+
+        people, vote = await asyncio.to_thread(read)
+        return info_message(self.kind, exchange, [p.name for p in people], self.bot.command_prefix, vote)
 
     async def send_gifts(self, draw: Draw) -> DeliveryReport:
         """Envoie son nom à chaque participant qui ne l'a pas encore reçu. Ne tire jamais."""
@@ -375,9 +452,11 @@ class ExchangeCog(commands.Cog):
             build, lambda user_id: self.store.mark_sent(draw.id, user_id))
 
     async def send_infos(self, draw: Draw, everyone: bool = False) -> DeliveryReport:
-        """Budget, livraison et date, à ceux qui ne les ont pas reçus (ou à tous, après un changement)."""
+        """Les infos du moment, à ceux qui ne les ont pas reçues (ou à tous)."""
+        message = await self.infos_message(draw)
+
         async def build(_person: Person):
-            return info_message(self.kind, draw)
+            return message
 
         return await self._send_all(
             draw.guild_id, "infos", lambda: [p for p in self.store.people(draw.id) if everyone or not p.informed],
@@ -407,6 +486,9 @@ class ExchangeCog(commands.Cog):
             raise ExchangeError("Un envoi est en cours, attends qu'il se termine.")
         if not await asyncio.to_thread(self.store.finish, draw.id, status):
             raise ExchangeError("Ce tirage n'est plus en cours.")
+        vote = await asyncio.to_thread(self.store.last_vote, draw.id)
+        if vote and not vote.closed:
+            await self.close_vote(vote)
         logger.info("%s : tirage %s (%s)", self.kind.title, "clôturé" if status == "closed" else "annulé", draw.name)
 
     async def send_cancelled(self, draw: Draw) -> DeliveryReport:
@@ -438,6 +520,9 @@ class ExchangeCog(commands.Cog):
         if prefix == "inscription":
             await self._signup_click(interaction, *draw_id.split(":"))
             return
+        if prefix == "reveal":
+            await self._vote_click(interaction, *draw_id.split(":"))
+            return
         if prefix != "echange" or not draw_id.isdecimal():
             return
         if int(draw_id) == TEST_DRAW_ID:
@@ -457,16 +542,37 @@ class ExchangeCog(commands.Cog):
             return  # l'autre échange répond
         await interaction.response.defer()
         user, joining = interaction.user, choice == "oui"
-        async with self._signup_lock:
+        async with self._message_lock:
             change = (self.store.join, signup.id, user.id, user.display_name) if joining else (self.store.leave, signup.id, user.id)
             changed = await asyncio.to_thread(*change)
             signup = await asyncio.to_thread(self.store.signup, signup.id)
             names = [p.name for p in await asyncio.to_thread(self.store.signup_people, signup.id)]
             try:
-                await interaction.edit_original_response(**signup_box(self.kind, signup, names))
+                await interaction.edit_original_response(**signup_box(self.kind, signup, names, self.bot.command_prefix))
             except discord.HTTPException:  # l'inscription compte quand même : la réponse doit partir
                 logger.warning("%s : message d'inscription non mis à jour", self.kind.title)
         await interaction.followup.send(signup_answer(self.kind, signup, joining, changed), ephemeral=True)
+
+    async def _vote_click(self, interaction: discord.Interaction, vote_id: str, menu: str) -> None:
+        vote = await asyncio.to_thread(self.store.vote, int(vote_id))
+        draw = await asyncio.to_thread(self.store.draw, vote.draw_id) if vote else None
+        if draw is None or draw.kind != self.kind.key:
+            return  # l'autre échange répond
+        await interaction.response.defer()
+        people = await asyncio.to_thread(self.store.people, draw.id)
+        if interaction.user.id not in {p.id for p in people}:
+            await interaction.followup.send(f"🤷 Ce vote est pour les participants de **{draw.name}**.", ephemeral=True)
+            return
+        async with self._message_lock:
+            chosen = [int(value) for value in interaction.data["values"]]
+            await asyncio.to_thread(lambda: self.store.cast(vote.id, interaction.user.id, **{"dates" if menu == "dates" else "places": chosen}))
+            vote = await asyncio.to_thread(self.store.vote, vote.id)
+            ballots = await asyncio.to_thread(self.store.ballots, vote.id)
+            try:
+                await interaction.edit_original_response(**vote_box(self.kind, draw, vote, ballots, len(people)))
+            except discord.HTTPException:  # le vote compte quand même : la réponse doit partir
+                logger.warning("%s : message du vote non mis à jour", self.kind.title)
+        await interaction.followup.send(vote_answer(vote, ballots.get(interaction.user.id, ([], []))), ephemeral=True)
 
     @staticmethod
     def _is_admin(ctx) -> bool:
@@ -577,7 +683,12 @@ class ExchangeCog(commands.Cog):
                 view.add("Relancer les échecs", "🔁", self.retry)
             if draw.status == "open":
                 if not all(p.informed for p in people):
-                    view.add("Envoyer les infos", "ℹ️", self.info)
+                    view.add("Envoyer les infos", "ℹ️", self.share_infos)
+                vote = await asyncio.to_thread(self.store.last_vote, draw.id)
+                if vote and not vote.closed:
+                    view.add("Fermer le vote", "🗳️", self.vote_close)
+                else:
+                    view.add_modal("Vote de la révélation", "🗳️", VoteModal)
                 view.add_modal("Rappel", "🔔", RemindModal)
                 view.add("Clôturer", "🔓", self.close)
             else:
@@ -651,8 +762,8 @@ class ExchangeCog(commands.Cog):
             return
         await ctx.send(f"🔒 Inscriptions fermées, {len(people)} inscrits. `{ctx.prefix}{self.kind.key} draw` pour tirer au sort.")
 
-    async def _signed_up(self, guild) -> tuple[str, list[Participant], int]:
-        """Le nom, les inscrits encore sur le serveur, et combien l'ont quitté."""
+    async def _signed_up(self, guild) -> tuple[Signup, list[Participant], int]:
+        """Les inscriptions, les inscrits encore sur le serveur, et combien l'ont quitté."""
         signup = await asyncio.to_thread(self.store.pending_signup, self.kind.key, guild.id)
         if signup is None:
             raise ExchangeError(f"Pas d'inscriptions en attente. Commence par `{self.bot.command_prefix}{self.kind.key} signup`.")
@@ -660,7 +771,7 @@ class ExchangeCog(commands.Cog):
             raise ExchangeError("Les inscriptions sont encore ouvertes. Ferme-les d'abord.")
         people = await asyncio.to_thread(self.store.signup_people, signup.id)
         here = [Participant(p.id, member.display_name) for p in people if (member := guild.get_member(p.id))]
-        return signup.name, here, len(people) - len(here)
+        return signup, here, len(people) - len(here)
 
     @group.command(
         name="draw",
@@ -681,10 +792,11 @@ class ExchangeCog(commands.Cog):
             return
         try:
             if message_url:
-                name = await self.free_name(ctx.guild.id)
+                name, infos = await self.free_name(ctx.guild.id), {"date": self.kind.reveal}
                 participants, skipped = await read_signups(ctx.guild, message_url, emoji or self.kind.emoji)
             else:
-                name, participants, skipped = await self._signed_up(ctx.guild)
+                signup, participants, skipped = await self._signed_up(ctx.guild)
+                name, infos = signup.name, {key: getattr(signup, key) for key in ("budget", "delivery", "date", "place")}
         except ExchangeError as error:
             await ctx.send(f"❌ {error}")
             return
@@ -695,7 +807,7 @@ class ExchangeCog(commands.Cog):
         lasts = [d for key in KINDS if (d := await asyncio.to_thread(self.store.latest, key, ctx.guild.id))]
 
         async def run() -> str:
-            draw = await self.create_draw(ctx.guild.id, name, participants, [d.id for d in lasts], organizer_id=ctx.author.id)
+            draw = await self.create_draw(ctx.guild.id, name, participants, [d.id for d in lasts], organizer_id=ctx.author.id, **infos)
             return summary(await self.send_gifts(draw), f"À relancer avec `{ctx.prefix}{self.kind.key} retry`.")
 
         await self._confirm(
@@ -732,9 +844,57 @@ class ExchangeCog(commands.Cog):
             return
         await self._private(ctx, summary(report, f"À relancer avec `{ctx.prefix}{self.kind.key} retry`."))
 
-    @group.command(name="info", help="Envoie le budget, la livraison et la date à ceux qui ne les ont pas reçus, après confirmation",
-                   extras={"examples": ["{cmd} info"], "permission": "Organisateur ; il faut un tirage. Les textes se règlent sur la page /admin"})
-    async def info(self, ctx):
+    @group.command(name="infos", aliases=["info"], help="T'envoie en MP les infos pratiques : participants, budget, livraison, date et lieu",
+                   extras={"examples": ["{cmd} infos"], "permission": "Tout le monde, sur le serveur ou en MP"})
+    async def infos(self, ctx):
+        def find() -> Draw | Signup | None:
+            if ctx.guild:
+                draw = self.store.latest(self.kind.key, ctx.guild.id)
+                return draw if draw and draw.status == "open" else self.store.pending_signup(self.kind.key, ctx.guild.id)
+            # En MP, le serveur n'est pas connu : l'échange auquel cette personne participe
+            draw = self.store.participation(self.kind.key, ctx.author.id)
+            return draw if draw and draw.status == "open" else self.store.signed_up(self.kind.key, ctx.author.id)
+
+        exchange = await asyncio.to_thread(find)
+        if exchange is None:
+            await ctx.send(f"🤷 Pas de {self.kind.title} en cours.")
+        elif ctx.guild is None:
+            await ctx.send(**await self.infos_message(exchange))
+        else:
+            await self._private(ctx, **await self.infos_message(exchange))
+
+    @group.command(
+        name="vote", help="Poste dans ce salon le vote de la révélation : dates, et vocal ou IRL. Ouvert 24 heures", usage="<dates>",
+        extras={"params": f"dates : {MAX_DATES} au plus, séparées par « ; » ou une par ligne",
+                "examples": ["{cmd} vote samedi 2 janvier, 21 h ; dimanche 3 janvier, 15 h"],
+                "permission": "Organisateur ; il faut un tirage en cours. Autre durée : page /admin"})
+    async def vote(self, ctx, *, dates: str):
+        if not (draw := await self._latest(ctx)):
+            return
+        try:
+            await self.open_vote(ctx.guild, ctx.channel, draw, re.split(r"[;\n]", dates), SIGNUP_HOURS)
+        except ExchangeError as error:
+            await ctx.send(f"❌ {error}")
+
+    @group.command(name="vote-close", help="Ferme le vote avant l'heure et met la date choisie dans les infos",
+                   extras={"examples": ["{cmd} vote-close"], "permission": "Organisateur"})
+    async def vote_close(self, ctx):
+        if not (draw := await self._latest(ctx)):
+            return
+        vote = await asyncio.to_thread(self.store.last_vote, draw.id)
+        try:
+            if vote is None:
+                raise ExchangeError("Aucun vote ouvert.")
+            result = await self.close_vote(vote)
+        except ExchangeError as error:
+            await ctx.send(f"❌ {error}")
+            return
+        await ctx.send(f"🗳️ Révélation : **{result}**. `{ctx.prefix}{self.kind.key} send-infos` pour prévenir tout le monde." if result
+                       else "🗳️ Vote fermé, personne n'a voté : rien ne change.")
+
+    @group.command(name="send-infos", help="Envoie les infos pratiques à ceux qui ne les ont pas reçus, après confirmation",
+                   extras={"examples": ["{cmd} send-infos"], "permission": "Organisateur ; il faut un tirage. Les textes se règlent sur la page /admin"})
+    async def share_infos(self, ctx):
         if not (draw := await self._latest(ctx)):
             return
         waiting = [p for p in await asyncio.to_thread(self.store.people, draw.id) if not p.informed]
@@ -743,9 +903,9 @@ class ExchangeCog(commands.Cog):
             return
 
         async def run() -> str:
-            return summary(await self.send_infos(draw), f"À relancer avec `{ctx.prefix}{self.kind.key} info`.")
+            return summary(await self.send_infos(draw), f"À relancer avec `{ctx.prefix}{self.kind.key} send-infos`.")
 
-        await self._confirm(ctx, f"Envoyer à {len(waiting)} personnes", run, "ℹ️ Voici le message :", **info_message(self.kind, draw))
+        await self._confirm(ctx, f"Envoyer à {len(waiting)} personnes", run, "ℹ️ Voici le message :", **await self.infos_message(draw))
 
     @group.command(
         name="remind", help="Rappelle à tous les participants que l'échange approche, après confirmation", usage="<jours>",

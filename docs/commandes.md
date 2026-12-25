@@ -5,6 +5,7 @@ Préfixe par défaut : `$$` (`BOT_PREFIX`). `$$help` n'affiche que ce que la per
 | Commande | Rôle | Qui |
 | --- | --- | --- |
 | `$$santa`, `$$aid` | Panneau du Secret Santa ou du Secret Aid, en MP (voir `docs/echanges.md`) | Organisateurs |
+| `$$santa infos`, `$$aid infos` | En MP : participants, budget, livraison, date et lieu | Tous |
 | `$$santa <numéro>`, `$$aid <numéro>` | En MP : dire à qui on a offert | Participants |
 | `$$troll`, `$$troll on`, `off`, `list`, `add <membre> [nom]`, `remove <membre>` | Mode troll et targets | Propriétaire |
 | `$$pp` | .zip des photos de profil | Propriétaire |

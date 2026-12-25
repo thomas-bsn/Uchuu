@@ -228,7 +228,7 @@ legend { padding: 0 0 6px; font-size: 14px; font-weight: 600; }
 .past, #exchange-add { padding: 14px 0; border-top: 1px solid var(--border); }
 #exchange-history { margin-top: 12px; }
 #exchange-history > .muted { padding-bottom: 12px; }
-#exchange-signup details .fields, #exchange-draw .signups { margin-top: 14px; }
+#exchange-signup details .fields, #exchange-vote details .fields, #exchange-draw .signups { margin-top: 14px; }
 #exchange-history .empty { padding-bottom: 14px; }
 .past summary { width: auto; }
 .past summary strong { margin-right: 10px; color: var(--text); font-size: 16px; }
