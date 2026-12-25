@@ -33,8 +33,6 @@ class ShamelessSettings:
     api_url: str | None = None
     bot_to_api_key: str | None = None
     guild_id: int | None = None
-    team1_voice_id: int | None = None
-    team2_voice_id: int | None = None
     announce_channel_id: int | None = None
     # Salon des bulletins de vote (#15)
     vote_channel_id: int | None = None
@@ -44,7 +42,6 @@ class ShamelessSettings:
     # Salon du lien spectateur de la draft. Vide -> celui des annonces.
     spectator_channel_id: int | None = None
     # Interrupteurs de /admin : une fonction coupée ne fait rien et n'échoue pas
-    moves_enabled: bool = True
     links_enabled: bool = True
     announces_enabled: bool = True
     votes_enabled: bool = True

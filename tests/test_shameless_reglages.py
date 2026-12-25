@@ -7,8 +7,6 @@ import pytest
 from tests.fakes import (
     ANNOUNCE,
     PRONOSTICS,
-    TEAM1,
-    TEAM2,
     VOTE,
     FakeInteraction,
     FakeMember,
@@ -27,7 +25,6 @@ from tests.fakes import (
     teams_formed,
     view_of,
 )
-from cogs.shameless_team_moves import ShamelessTeamMovesCog
 from services.shameless_client import ShamelessApiClient
 
 CLIPS = 3003
@@ -46,7 +43,6 @@ async def bot(fake_bot, guild, shameless_settings, api):
     guild.add_text_channel(PRONOSTICS)
     guild.add_text_channel(CLIPS)
     shameless_settings.pronostics_reconcile_seconds = 0
-    await ShamelessTeamMovesCog(fake_bot, shameless_settings).cog_load()
     await load_games(fake_bot, shameless_settings, api=api)
     await load_pronostics(fake_bot, shameless_settings, api=api)
     await load_votes(fake_bot, shameless_settings, api=api)
@@ -77,26 +73,10 @@ async def test_no_vote_still_publishes_the_recap(bot, guild, shameless_settings,
     assert (sent(guild, ANNOUNCE), sent(guild, VOTE)) == (1, 0)
 
 
-@pytest.mark.parametrize(
-    "field, value", [("moves_enabled", False), ("guild_id", None), ("team1_voice_id", None), ("team2_voice_id", None)]
-)
-async def test_no_move_moves_nobody_and_does_not_fail(bot, guild, shameless_settings, client, post_event, field, value):
-    member = guild.add_member(101, voice=guild.get_channel(2000))
-    setattr(shameless_settings, field, value)
-
-    response = await post_event(client, teams_formed())
-
-    assert response.json()["status"] == "processed"
-    assert member.moves == []
-
-
 async def test_new_channels_apply_to_the_next_event(bot, guild, shameless_settings, client, post_event):
-    member = guild.add_member(101, voice=guild.get_channel(2000))
-    shameless_settings.team1_voice_id, shameless_settings.team2_voice_id = TEAM2, TEAM1
     shameless_settings.pronostics_channel_id = PRONOSTICS  # sans salon au démarrage
 
     assert (await post_event(client, teams_formed(series_id=7))).json()["status"] == "processed"
-    assert member.moves == [TEAM2]
     assert sent(guild, PRONOSTICS) == 1
 
     shameless_settings.pronostics_enabled = False

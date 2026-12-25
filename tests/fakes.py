@@ -1,7 +1,7 @@
 """Fakes Discord + helpers webhook partagés par les tests Shameless.
 
 Aucun appel Discord réel : les fakes enregistrent ce que le bot *ferait*
-(moves, messages) pour que les tests vérifient les effets visibles.
+(messages, MP) pour que les tests vérifient les effets visibles.
 """
 from __future__ import annotations
 
@@ -37,7 +37,6 @@ class FakeMember:
     bot: bool = False
     name: str = "member"
     voice_channel: "FakeVoiceChannel | None" = None
-    moves: list[int | None] = field(default_factory=list)  # ids des salons cibles, dans l'ordre
 
     @property
     def display_name(self) -> str:
@@ -53,14 +52,6 @@ class FakeMember:
     @property
     def display_name(self) -> str:
         return self.name
-
-    async def move_to(self, channel, *, reason: str | None = None):
-        if self.voice_channel is not None:
-            self.voice_channel.members.remove(self)
-        self.voice_channel = channel
-        if channel is not None:
-            channel.members.append(self)
-        self.moves.append(channel.id if channel is not None else None)
 
 
 @dataclass

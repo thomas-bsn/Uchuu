@@ -28,7 +28,7 @@ SECURITY_HEADERS = {
 TIMEOUT_SECONDS = 15
 INVITE_PERMISSIONS = discord.Permissions(
     view_channel=True, send_messages=True, embed_links=True, attach_files=True, add_reactions=True,
-    read_message_history=True, manage_messages=True, mention_everyone=True, connect=True, move_members=True,
+    read_message_history=True, manage_messages=True, mention_everyone=True,
 )
 
 COOKIE = "uchuu_session"
@@ -139,14 +139,11 @@ class ShamelessForm(BaseModel):
     """Champs de `ShamelessSettings` réglables sur la page Shameless."""
 
     guild_id: int | None
-    team1_voice_id: int | None
-    team2_voice_id: int | None
     announce_channel_id: int | None
     vote_channel_id: int | None
     pronostics_channel_id: int | None
     clips_channel_id: int | None
     spectator_channel_id: int | None
-    moves_enabled: bool
     links_enabled: bool
     announces_enabled: bool
     votes_enabled: bool
@@ -154,7 +151,6 @@ class ShamelessForm(BaseModel):
     clips_enabled: bool
 
 
-VOICE_NAMES = {"team1_voice_id": "Vocal Équipe A", "team2_voice_id": "Vocal Équipe B"}
 TEXT_NAMES = {
     "announce_channel_id": "Salon des annonces",
     "vote_channel_id": "Salon des votes",
@@ -364,9 +360,6 @@ async def get_shameless(request: Request):
     bot, shameless = request.app.state.bot, request.app.state.settings.shameless
 
     async def read():
-        def channels(items):
-            return [{"id": str(c.id), "name": c.name} for c in items]
-
         values = {name: getattr(shameless, name) for name in ShamelessForm.model_fields}
         return {
             # Jamais les clés : seulement si elles sont là
@@ -374,7 +367,7 @@ async def get_shameless(request: Request):
             "web_url": shameless.web_url,
             "settings": {k: str(v) if v is not None and k.endswith("_id") else v for k, v in values.items()},
             "guilds": [
-                {"id": str(g.id), "name": g.name, "voice": channels(g.voice_channels), "text": channels(g.text_channels)}
+                {"id": str(g.id), "name": g.name, "text": [{"id": str(c.id), "name": c.name} for c in g.text_channels]}
                 for g in sorted(bot.guilds, key=lambda g: g.name.lower())
             ],
         }
@@ -407,17 +400,14 @@ def check_channels(bot, form: ShamelessForm) -> None:
     guild = bot.get_guild(form.guild_id) if form.guild_id else None
     if form.guild_id and guild is None:
         raise HTTPException(status_code=400, detail="Le bot n'est pas sur ce serveur.")
-    for names, kind in ((VOICE_NAMES, "voice_channels"), (TEXT_NAMES, "text_channels")):
-        known = {channel.id for channel in getattr(guild, kind)} if guild else set()
-        for field, label in names.items():
-            channel_id = getattr(form, field)
-            if channel_id is None or channel_id in known:
-                continue
-            if guild is None:
-                raise HTTPException(status_code=400, detail="Choisis d'abord un serveur.")
-            raise HTTPException(status_code=400, detail=f"{label} : introuvable sur {guild.name}, choisis-en un autre.")
-    if form.team1_voice_id and form.team1_voice_id == form.team2_voice_id:
-        raise HTTPException(status_code=400, detail="Les vocaux des deux équipes doivent être différents.")
+    known = {channel.id for channel in guild.text_channels} if guild else set()
+    for field, label in TEXT_NAMES.items():
+        channel_id = getattr(form, field)
+        if channel_id is None or channel_id in known:
+            continue
+        if guild is None:
+            raise HTTPException(status_code=400, detail="Choisis d'abord un serveur.")
+        raise HTTPException(status_code=400, detail=f"{label} : introuvable sur {guild.name}, choisis-en un autre.")
 
 
 @api.put("/shameless", status_code=204)

@@ -21,7 +21,7 @@ class ProcessedEventStore(SqliteStore):
     Cycle : claim() AVANT le handler, puis mark_done() ; release() si le handler lève.
     Un claim "processing" a un lease : passé ce délai (crash, timeout), un retry de
     Shameless le reprend. Les effets Discord des handlers restent idempotents
-    (posts gardés par GamePostsStore, moves sans effet si déjà dans le bon salon).
+    (posts gardés par GamePostsStore).
     """
 
     SCHEMA = (

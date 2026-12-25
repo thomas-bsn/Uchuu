@@ -298,20 +298,18 @@ function renderSanta(guild, santa) {
 
 /* Page Shameless */
 
-// Interrupteur, titre, description, puis les salons : [réglage, libellé, type, choix vide]
+// Interrupteur, titre, description, puis les salons : [réglage, libellé, choix vide]
 const FEATURES = [
-  ["moves_enabled", "Déplacements vocaux", "Place chaque joueur dans le vocal de son équipe.",
-    [["team1_voice_id", "Équipe A", "voice"], ["team2_voice_id", "Équipe B", "voice"]]],
   ["links_enabled", "Liens de draft", "En MP aux Capitaines, et dans un salon pour les spectateurs.",
-    [["spectator_channel_id", "Salon du lien spectateur", "text", "Le même que les annonces"]]],
+    [["spectator_channel_id", "Salon du lien spectateur", "Le même que les annonces"]]],
   ["announces_enabled", "Annonces et récaps", "Annonce la Série, puis le récap de chaque game.",
-    [["announce_channel_id", "Salon", "text"]]],
+    [["announce_channel_id", "Salon"]]],
   ["votes_enabled", "Votes GROSSE MERDE", "Ouvre le vote à la fin de chaque game.",
-    [["vote_channel_id", "Salon", "text"]]],
+    [["vote_channel_id", "Salon"]]],
   ["pronostics_enabled", "Pronostics", "Fait pronostiquer les spectateurs avant chaque game.",
-    [["pronostics_channel_id", "Salon", "text"]]],
+    [["pronostics_channel_id", "Salon"]]],
   ["clips_enabled", "Clips", "Envoie sur Shameless les vidéos postées dans le salon.",
-    [["clips_channel_id", "Salon", "text"]]],
+    [["clips_channel_id", "Salon"]]],
 ];
 
 function fillSelect(select, items, value, empty, lost) {
@@ -325,8 +323,8 @@ function fillSelect(select, items, value, empty, lost) {
 function fillChannels(guilds, settings) {
   const guild = guilds.find((g) => g.id === $("shameless-guild").value);
   for (const [, , , channels] of FEATURES) {
-    for (const [name, , kind, empty] of channels) {
-      const items = (guild?.[kind] ?? []).map((c) => ({ id: c.id, name: kind === "text" ? `#${c.name}` : c.name }));
+    for (const [name, , empty] of channels) {
+      const items = (guild?.text ?? []).map((c) => ({ id: c.id, name: `#${c.name}` }));
       fillSelect($("shameless-form").elements[name], items, settings[name], empty ?? "Aucun", "Salon introuvable");
     }
   }
@@ -355,7 +353,7 @@ function renderShamelessHealth({ discord, guild, api, features }) {
   $("shameless-health").replaceChildren(
     row("Discord", discord.connected, guild ? `Serveur ${guild.name}` : discord.connected ? "Aucun serveur" : "Pas connecté"),
     row("Shameless", api.ok, api.error),
-    ...features.map((f) => (f.enabled ? row(f.label, f.ok, f.problem ?? (f.channel && f.key !== "moves" ? `#${f.channel.name}` : "")) : row(f.label, null, "", "Coupé"))));
+    ...features.map((f) => (f.enabled ? row(f.label, f.ok, f.problem ?? (f.channel ? `#${f.channel.name}` : "")) : row(f.label, null, "", "Coupé"))));
 }
 
 // Nom du test, titre, description, bouton, puis les choix : [champ, libellé, liste, choix vide]
@@ -368,11 +366,9 @@ const TESTS = [
   ["spectateur", "Lien spectateur", "Le message qui donne le lien de la draft.", "Poster", [TEXT_CHANNEL]],
   ["capitaine", "Lien capitaine", "Le MP reçu par un Capitaine, ou ce qui se passe quand il ne peut pas partir.", "Envoyer",
     [["mode", "Cas", "cases", null], PERSON]],
-  ["deplacement", "Déplacement", "Déplace une seule personne, déjà en vocal.", "Déplacer",
-    [PERSON, ["channel_id", "Vers", "voice", "Choisir…"]]],
   ["vocal", "Joueurs en vocal", "Le salon que le bot choisirait et qui s'y trouve. Personne ne bouge.", "Regarder", []],
   ["clips", "Clips", "Le bot dit si la prochaine vidéo du salon serait acceptée, sans l'envoyer.", "Attendre une vidéo", [TEXT_CHANNEL]],
-  ["permissions", "Permissions", "Ce qui manque au bot, salon par salon.", "Vérifier", [["channel_id", "Salon", "all", "Tous les salons"]]],
+  ["permissions", "Permissions", "Ce qui manque au bot, salon par salon.", "Vérifier", [["channel_id", "Salon", "text", "Tous les salons"]]],
   ["connexion", "Connexion", "Uchuu appelle Shameless, et dit quand Shameless l'a appelé.", "Vérifier", []],
 ];
 const CASES = [
@@ -416,9 +412,7 @@ function testForm([name, title, text, button, fields]) {
 
 async function fillTests(guilds) {
   const guild = guilds.find((g) => g.id === $("test-guild").value);
-  const named = (items, prefix = "") => (items ?? []).map((c) => ({ id: c.id, name: prefix + c.name }));
-  const lists = { text: named(guild?.text, "#"), voice: named(guild?.voice), people: [] };
-  lists.all = [...lists.text, ...lists.voice];
+  const lists = { text: (guild?.text ?? []).map((c) => ({ id: c.id, name: `#${c.name}` })), people: [] };
   if (guild) lists.people = await call("GET", `/api/shameless/members/${guild.id}`);
   if ($("test-guild").value !== (guild?.id ?? "")) return; // serveur changé pendant la requête
   document.querySelectorAll("#tests select").forEach((select) => {

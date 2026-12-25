@@ -17,8 +17,6 @@ PERMISSION_NAMES = {
     "send_messages": "Envoyer des messages",
     "embed_links": "Intégrer des liens",
     "read_message_history": "Voir les anciens messages",
-    "connect": "Se connecter",
-    "move_members": "Déplacer des membres",
 }
 POST = ("view_channel", "send_messages", "embed_links")
 
@@ -27,17 +25,16 @@ POST = ("view_channel", "send_messages", "embed_links")
 class Feature:
     key: str  # l'interrupteur est `<key>_enabled` dans ShamelessSettings
     label: str
-    channels: tuple[str, ...]  # réglages des salons utilisés
+    channel: str  # réglage du salon utilisé
     permissions: tuple[str, ...]
 
 
 FEATURES = (
-    Feature("moves", "Déplacements vocaux", ("team1_voice_id", "team2_voice_id"), ("view_channel", "connect", "move_members")),
-    Feature("links", "Liens de draft", ("spectator_channel_id",), ("view_channel", "send_messages")),
-    Feature("announces", "Annonces et récaps", ("announce_channel_id",), POST),
-    Feature("votes", "Votes GROSSE MERDE", ("vote_channel_id",), POST),
-    Feature("pronostics", "Pronostics", ("pronostics_channel_id",), POST),
-    Feature("clips", "Clips", ("clips_channel_id",), ("view_channel", "read_message_history", "send_messages")),
+    Feature("links", "Liens de draft", "spectator_channel_id", ("view_channel", "send_messages")),
+    Feature("announces", "Annonces et récaps", "announce_channel_id", POST),
+    Feature("votes", "Votes GROSSE MERDE", "vote_channel_id", POST),
+    Feature("pronostics", "Pronostics", "pronostics_channel_id", POST),
+    Feature("clips", "Clips", "clips_channel_id", ("view_channel", "read_message_history", "send_messages")),
 )
 
 
@@ -54,27 +51,25 @@ def missing_permissions(guild, channel, feature: Feature) -> list[str]:
 
 def _feature_health(settings, guild, feature: Feature) -> dict:
     enabled = getattr(settings, f"{feature.key}_enabled")
-    ids = [_channel_id(settings, name) for name in feature.channels]
-    channels = [guild.get_channel(channel_id) if guild and channel_id else None for channel_id in ids]
-    problems = []
-    if not all(ids):
-        problems.append("Aucun salon choisi." if len(ids) == 1 else "Il manque un salon vocal d'équipe.")
+    channel_id = _channel_id(settings, feature.channel)
+    channel = guild.get_channel(channel_id) if guild and channel_id else None
+    problem = None
+    if not channel_id:
+        problem = "Aucun salon choisi."
     elif guild is None:
-        problems.append("Serveur Discord introuvable.")
-    elif not all(channels):
-        problems.append("Salon introuvable sur le serveur.")
-    for channel in filter(None, channels):
-        if missing := missing_permissions(guild, channel, feature):
-            problems.append(f"{channel.name}, permissions manquantes : {', '.join(missing)}.")
-    first = channels[0]
+        problem = "Serveur Discord introuvable."
+    elif channel is None:
+        problem = "Salon introuvable sur le serveur."
+    elif missing := missing_permissions(guild, channel, feature):
+        problem = f"{channel.name}, permissions manquantes : {', '.join(missing)}."
     return {
         "key": feature.key,
         "label": feature.label,
         "enabled": enabled,
-        "channel": {"id": str(first.id), "name": first.name} if first else None,
+        "channel": {"id": str(channel.id), "name": channel.name} if channel else None,
         # Coupée exprès : rien à signaler
-        "ok": not (enabled and problems),
-        "problem": " ".join(problems) if enabled and problems else None,
+        "ok": not (enabled and problem),
+        "problem": problem if enabled else None,
     }
 
 

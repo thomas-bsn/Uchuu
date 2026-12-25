@@ -1,4 +1,4 @@
-"""Les dix tests de la page Shameless de /admin : effets visibles dans Discord, et surtout rien
+"""Les neuf tests de la page Shameless de /admin : effets visibles dans Discord, et surtout rien
 qui atteigne l'API Shameless ni les votes et pronostics réels."""
 import asyncio
 import sqlite3
@@ -185,25 +185,14 @@ async def test_a_spectator_test_posts_a_link(admin, zoo):  # noqa: F811
     assert message["content"].startswith("TEST") and "draft" in message["content"]
 
 
-async def test_the_voice_test_names_the_people_and_moves_nobody(admin, zoo):  # noqa: F811
+async def test_the_voice_test_names_the_people(admin, zoo):  # noqa: F811
     assert "Personne" in (await run(admin, "vocal")).json()["text"]
-    members = [zoo.add_member(i, voice=zoo.get_channel(TEAM2)) for i in (7, 8)]
+    for i in (7, 8):
+        zoo.add_member(i, voice=zoo.get_channel(TEAM2))
 
     text = (await run(admin, "vocal")).json()["text"]
 
     assert "Équipe B" in text and "member-7" in text and "member-8" in text
-    assert [m.moves for m in members] == [[], []]
-
-
-async def test_the_move_test_moves_only_the_chosen_person(admin, zoo):  # noqa: F811
-    shared = zoo.get_channel(TEAM1)
-    chosen, other, away = zoo.add_member(7, voice=shared), zoo.add_member(8, voice=shared), zoo.add_member(9)
-
-    assert (await run(admin, "deplacement", user_id="7", channel_id=str(TEAM2))).status_code == 200
-    assert chosen.moves == [TEAM2] and other.moves == []
-
-    refused = await run(admin, "deplacement", user_id="9", channel_id=str(TEAM2))
-    assert refused.status_code == 400 and "en vocal" in refused.json()["detail"] and away.moves == []
 
 
 async def test_the_clip_test_judges_one_video_without_sending_it(admin, bot, zoo, real_cogs, fake_api):  # noqa: F811
@@ -247,20 +236,19 @@ async def test_the_connection_test_covers_both_ways(admin, monkeypatch):  # noqa
 async def test_missing_permissions_are_listed_by_channel(admin, zoo):  # noqa: F811
     assert "Rien ne manque" in (await run(admin, "permissions")).json()["text"]
     zoo.get_channel(20).denied = ("embed_links",)
-    zoo.get_channel(TEAM1).denied = ("move_members",)
+    zoo.add_text_channel(21, name="annonces")
 
     everywhere = (await run(admin, "permissions")).json()["detail"]
     assert "#essais" in everywhere and "Intégrer des liens" in everywhere and "Votes" in everywhere
-    assert "Équipe A" in everywhere and "Équipe B" not in everywhere
-    only = (await run(admin, "permissions", channel_id=str(TEAM1))).json()["detail"]
-    assert "Déplacer des membres" in only and "essais" not in only
+    assert "#annonces" not in everywhere
+    assert "Rien ne manque" in (await run(admin, "permissions", channel_id="21")).json()["text"]
 
 
 @pytest.mark.parametrize("name, body", [
     ("vote", {}), ("vote", {"channel_id": "30"}), ("vote", {"channel_id": str(TEAM1)}), ("spectateur", {"channel_id": "404"}),
     ("vote", {"guild_id": "404", "channel_id": "20"}), ("vote", {"guild_id": None, "channel_id": "20"}),
     ("capitaine", {}), ("capitaine", {"user_id": "404"}), ("capitaine", {"user_id": "66"}),
-    ("deplacement", {"user_id": "7", "channel_id": "20"}), ("permissions", {"channel_id": "30"}),
+    ("permissions", {"channel_id": "30"}),
 ])
 async def test_the_server_checks_guild_channel_and_person(admin, zoo, name, body):  # noqa: F811
     zoo.add_member(7, voice=zoo.get_channel(TEAM1))
