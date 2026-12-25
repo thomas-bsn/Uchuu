@@ -47,6 +47,11 @@ def _channel_id(settings, name: str) -> int | None:
     return getattr(settings, name)
 
 
+def missing_permissions(guild, channel, feature: Feature) -> list[str]:
+    granted = channel.permissions_for(guild.me)
+    return [PERMISSION_NAMES[name] for name in feature.permissions if not getattr(granted, name)]
+
+
 def _feature_health(settings, guild, feature: Feature) -> dict:
     enabled = getattr(settings, f"{feature.key}_enabled")
     ids = [_channel_id(settings, name) for name in feature.channels]
@@ -59,9 +64,7 @@ def _feature_health(settings, guild, feature: Feature) -> dict:
     elif not all(channels):
         problems.append("Salon introuvable sur le serveur.")
     for channel in filter(None, channels):
-        granted = channel.permissions_for(guild.me)
-        missing = [PERMISSION_NAMES[name] for name in feature.permissions if not getattr(granted, name)]
-        if missing:
+        if missing := missing_permissions(guild, channel, feature):
             problems.append(f"{channel.name}, permissions manquantes : {', '.join(missing)}.")
     first = channels[0]
     return {

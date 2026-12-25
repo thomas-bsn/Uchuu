@@ -36,6 +36,15 @@ Une fonction coupée ou sans salon ne fait rien et n'échoue pas : l'event est a
 - `api` vient d'un appel à `GET {api}/bot/sante` (5 s max).
 - `features` : `moves`, `links`, `announces`, `votes`, `pronostics`, `clips`. Une fonction coupée est `ok`. Pour `moves`, `channel` est le vocal de l'Équipe A et `problem` parle des deux vocaux.
 
+## Tests depuis /admin
+
+Carte **Tests** de la page **Shameless** : choisir un serveur, puis pour chaque test un salon ou une personne. Les réglages ne changent pas et un test marche même si la fonction est coupée. `POST /admin/api/shameless/tests/{nom}`, code dans `services/shameless_tests.py`.
+
+- Les messages portent « TEST » et passent par le même rendu que les vrais, avec de faux joueurs. Rien n'est écrit sur Shameless ni en base ; les choix d'un bulletin de test restent en mémoire, une heure au plus.
+- Les boutons d'un test ont leurs propres `custom_id` (`test-…`). Après un redémarrage ils ne répondent plus, et ne peuvent pas atteindre un vrai vote.
+- **Clips** : la prochaine pièce jointe du salon, dans les 10 minutes, est jugée et jamais envoyée, même dans le vrai salon des clips. Si le bot redémarre entre-temps, le test est oublié.
+- **Connexion** : le sens Shameless vers Uchuu vient du dernier appel reçu sur `/internal/shameless/health` depuis le démarrage.
+
 ## Variables d'environnement
 
 | Variable | Rôle |

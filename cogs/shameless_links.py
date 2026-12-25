@@ -9,22 +9,17 @@ import asyncio
 import logging
 from typing import Any
 
-import discord
 from discord.ext import commands
 
 from services.shameless_channels import post
-from services.shameless_client import RETRYABLE_STATUSES, ShamelessApiClient, ShamelessApiError, client_from_settings
+from services.shameless_client import ShamelessApiClient, ShamelessApiError, client_from_settings
 from services.shameless_events import EVENT_CAPTAIN_LINK, EVENT_SPECTATOR_LINK, ShamelessEvent, get_dispatcher
 from services.shameless_games_store import POST_CAPTAIN_LINK, POST_SPECTATOR_LINK, GamePostsStore
+from services.shameless_links import NOT_LINKED, OTHER, captain_message, send_dm, spectator_message
 from services.shameless_payloads import TEAM_KEYS, parse_discord_id, series_id_of
 from shameless_config import ShamelessSettings
 
 logger = logging.getLogger(__name__)
-
-# Raisons d'un MP non parti (contrat de `dm-echec`)
-NOT_LINKED = "compte_non_lie"
-DM_CLOSED = "dm_ferme"
-OTHER = "autre"
 
 
 class ShamelessLinks(commands.Cog):
@@ -67,7 +62,7 @@ class ShamelessLinks(commands.Cog):
         key = str(event.data.get("series_id") or event.event_id)
         if await asyncio.to_thread(self.posts.is_posted, POST_SPECTATOR_LINK, key):
             return
-        if await post(self.bot, channel_id, "lien spectateur", f"👀 La draft se suit en direct ici : {url}"):
+        if await post(self.bot, channel_id, "lien spectateur", spectator_message(url)):
             await asyncio.to_thread(self.posts.claim, POST_SPECTATOR_LINK, key)
 
     # =========================
@@ -86,15 +81,8 @@ class ShamelessLinks(commands.Cog):
         key = f"{series_id}:{team}:{discord_id}"
         if await asyncio.to_thread(self.posts.is_posted, POST_CAPTAIN_LINK, key):
             return None
-        try:
-            user = self.bot.get_user(discord_id) or await self.bot.fetch_user(discord_id)
-            await user.send(f"👑 Tu es Capitaine de l'Équipe {team}. Ton lien de draft, à garder pour toi : {url}")
-        except discord.Forbidden:
-            return DM_CLOSED
-        except discord.HTTPException as error:
-            if error.status in RETRYABLE_STATUSES or error.status >= 500:
-                raise  # Discord injoignable : Shameless retente
-            return OTHER
+        if failure := await send_dm(self.bot, discord_id, captain_message(team, url)):
+            return failure
         # noté après l'envoi : « dm-envoye » n'est jamais annoncé pour un MP qui n'est pas parti
         await asyncio.to_thread(self.posts.claim, POST_CAPTAIN_LINK, key)
         return None

@@ -3,6 +3,7 @@ from pydantic import ValidationError
 import asyncio
 import hmac
 import logging
+import time
 
 from services.shameless_events import (
     SUPPORTED_VERSIONS,
@@ -77,6 +78,8 @@ async def get_health(
         signature=x_shameless_signature,
         tolerance_seconds=settings.webhook_tolerance_seconds,
     )
+    # Lu par le test « Connexion » de /admin
+    request.app.state.bot.shameless_last_call = (time.time(), health["webhook_signature_ok"])
     return health
 
 

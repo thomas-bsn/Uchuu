@@ -6,6 +6,7 @@ import math
 import time
 from pathlib import Path
 
+import aiohttp
 import discord
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
@@ -14,6 +15,7 @@ from pydantic import BaseModel, Field
 from controllers.shameless_controller import require_bot_ready, run_on_bot_loop
 from services.shameless_health import read_health
 from services.shameless_liaison import LiaisonError, exchange_code
+from services.shameless_tests import TESTS, EssaiError, EssaiForm
 
 logger = logging.getLogger(__name__)
 
@@ -391,6 +393,7 @@ async def link_shameless(request: Request, body: Liaison):
     except LiaisonError as error:
         raise HTTPException(status_code=400, detail=str(error))
     await on_bot(request, request.app.state.bot.set_shameless(values))
+    request.app.state.bot.shameless_last_call = None  # l'appel noté utilisait les anciennes clés
     logger.info("Shameless : bot lié depuis le site")
 
 
@@ -422,6 +425,34 @@ async def set_shameless(request: Request, body: ShamelessForm):
 
     await on_bot(request, save())
     logger.info("Shameless : réglages modifiés depuis le site")
+
+
+@api.get("/shameless/members/{guild_id}")
+async def get_members(request: Request, guild_id: int):
+    """Les personnes à choisir pour un test."""
+    guild = find_guild(request, guild_id)
+
+    async def read():
+        people = sorted((m for m in guild.members if not m.bot), key=lambda m: m.display_name.lower())
+        return [{"id": str(m.id), "name": m.display_name} for m in people]
+
+    return await on_bot(request, read())
+
+
+@api.post("/shameless/tests/{name}")
+async def run_shameless_test(request: Request, name: str, body: EssaiForm):
+    if name not in TESTS:
+        raise HTTPException(status_code=404, detail="Test inconnu.")
+    try:
+        text = await on_bot(request, TESTS[name](request.app.state.bot, request.app.state.settings.shameless, body))
+    except EssaiError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except (discord.NotFound, discord.Forbidden):
+        raise HTTPException(status_code=400, detail="Discord refuse : salon supprimé, ou permission manquante.")
+    except (discord.HTTPException, aiohttp.ClientError, OSError):
+        raise HTTPException(status_code=502, detail="Discord ne répond pas bien, réessaie dans un instant.")
+    logger.info("Shameless : test « %s » lancé depuis le site", name)
+    return {"text": text}
 
 
 router.include_router(api)

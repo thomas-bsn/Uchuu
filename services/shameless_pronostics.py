@@ -35,7 +35,7 @@ class PlayerChoice:
 class Composition:
     """La Game ouverte d'une Série et ses dix Joueurs."""
 
-    series_id: int
+    series_id: int | str  # texte pour un bulletin de test
     game_number: int
     best_of: int
     players: tuple[PlayerChoice, ...]
@@ -66,7 +66,7 @@ class PronosticChoice:
         return True
 
 
-def composition_of(preview: object, series_id: int) -> Composition | None:
+def composition_of(preview: object, series_id: int | str) -> Composition | None:
     """`PronosticsDeLaSerie` -> composition, ou None si aucune Game n'est ouverte.
 
     `gameNumber` null (Game lancée / Série terminée) ou composition illisible : rien à

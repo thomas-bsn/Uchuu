@@ -257,6 +257,8 @@ class FakeGuild:
     def get_channel(self, channel_id: int):
         return next((c for c in [*self.voice_channels, *self.text_channels] if c.id == channel_id), None)
 
+    _resolve_channel = get_channel  # nom cherché par le vrai `Bot.get_channel`
+
 
 class FakeBot:
     """Ce que les handlers / routes voient du bot : get_guild / get_channel + runtime_loop."""

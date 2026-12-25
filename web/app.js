@@ -358,6 +358,92 @@ function renderShamelessHealth({ discord, guild, api, features }) {
     ...features.map((f) => (f.enabled ? row(f.label, f.ok, f.problem ?? (f.channel && f.key !== "moves" ? `#${f.channel.name}` : "")) : row(f.label, null, "", "Coupé"))));
 }
 
+// Nom du test, titre, description, bouton, puis les choix : [champ, libellé, liste, choix vide]
+const PERSON = ["user_id", "Personne", "people", "Choisir…"];
+const TEXT_CHANNEL = ["channel_id", "Salon", "text", "Choisir…"];
+const TESTS = [
+  ["vote", "Vote", "Un vrai bulletin avec dix faux joueurs. « Clore maintenant », dans Discord, montre le résultat.", "Poster", [TEXT_CHANNEL]],
+  ["pronostics", "Pronostics", "Un bulletin. « Voir les bonnes réponses », dans Discord, montre qui a trouvé.", "Poster", [TEXT_CHANNEL]],
+  ["annonce", "Annonce et récap", "L'annonce d'une Série, puis le récap d'une game.", "Poster", [TEXT_CHANNEL]],
+  ["spectateur", "Lien spectateur", "Le message qui donne le lien de la draft.", "Poster", [TEXT_CHANNEL]],
+  ["capitaine", "Lien capitaine", "Le MP reçu par un Capitaine, ou ce qui se passe quand il ne peut pas partir.", "Envoyer",
+    [["mode", "Cas", "cases", null], PERSON]],
+  ["deplacement", "Déplacement", "Déplace une seule personne, déjà en vocal.", "Déplacer",
+    [PERSON, ["channel_id", "Vers", "voice", "Choisir…"]]],
+  ["vocal", "Joueurs en vocal", "Le salon que le bot choisirait et qui s'y trouve. Personne ne bouge.", "Regarder", []],
+  ["clips", "Clips", "Le bot dit si la prochaine vidéo du salon serait acceptée, sans l'envoyer.", "Attendre une vidéo", [TEXT_CHANNEL]],
+  ["permissions", "Permissions", "Ce qui manque au bot, salon par salon.", "Vérifier", [["channel_id", "Salon", "all", "Tous les salons"]]],
+  ["connexion", "Connexion", "Uchuu appelle Shameless, et dit quand Shameless l'a appelé.", "Vérifier", []],
+];
+const CASES = [
+  { id: "envoyer", name: "Envoyer le MP" },
+  { id: "compte_non_lie", name: "Compte non lié (simulé)" },
+  { id: "dm_ferme", name: "MP fermés (simulés)" },
+];
+
+function testForm([name, title, text, button, fields]) {
+  const result = el("p", { className: "result", role: "status" });
+  const selects = fields.map(([field, label, list, empty]) => {
+    const select = el("select", { name: field, required: empty === "Choisir…" });
+    Object.assign(select.dataset, { list, empty: empty ?? "" });
+    if (list === "cases") select.append(...CASES.map((c) => el("option", { value: c.id, textContent: c.name })));
+    return el("label", {}, label, select);
+  });
+  const form = el("form", { ariaLabel: title }, el("div", {}, el("h3", { textContent: title }), el("p", { className: "muted", textContent: text })),
+    el("div", { className: "choices" }, ...selects, el("button", { className: "btn", textContent: button })), result);
+  // Un cas simulé ne concerne personne
+  form.elements.mode?.addEventListener("change", ({ target }) => {
+    form.elements.user_id.disabled = target.value !== "envoyer";
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const body = Object.fromEntries([...new FormData(form)].filter(([, value]) => value));
+    if ($("test-guild").value) body.guild_id = $("test-guild").value;
+    event.submitter.disabled = true;
+    result.className = "result";
+    result.textContent = "En cours…";
+    try {
+      result.textContent = (await call("POST", `/api/shameless/tests/${name}`, body)).text;
+      result.className = "result good";
+    } catch (error) {
+      result.textContent = error.message;
+      result.className = "result bad";
+    }
+    event.submitter.disabled = false;
+  });
+  return el("li", {}, form);
+}
+
+async function fillTests(guilds) {
+  const guild = guilds.find((g) => g.id === $("test-guild").value);
+  const named = (items, prefix = "") => (items ?? []).map((c) => ({ id: c.id, name: prefix + c.name }));
+  const lists = { text: named(guild?.text, "#"), voice: named(guild?.voice), people: [] };
+  lists.all = [...lists.text, ...lists.voice];
+  if (guild) lists.people = await call("GET", `/api/shameless/members/${guild.id}`);
+  if ($("test-guild").value !== (guild?.id ?? "")) return; // serveur changé pendant la requête
+  document.querySelectorAll("#tests select").forEach((select) => {
+    const items = lists[select.dataset.list];
+    // Le choix en cours reste, s'il existe encore
+    if (items) fillSelect(select, items, items.some((i) => i.id === select.value) ? select.value : "", select.dataset.empty);
+  });
+}
+
+function renderTests({ guilds, settings }) {
+  const list = $("tests");
+  const key = JSON.stringify(guilds);
+  if (list.dataset.key === key) return;
+  const chosen = list.dataset.key ? $("test-guild").value : settings.guild_id;
+  list.dataset.key = key;
+  if (!list.children.length) list.append(...TESTS.map(testForm));
+  fillSelect($("test-guild"), guilds, guilds.some((g) => g.id === chosen) ? chosen : "", "Choisir…");
+  const fill = () => fillTests(guilds).catch((error) => notify(error.message, true));
+  $("test-guild").onchange = () => {
+    document.querySelectorAll("#tests .result").forEach((result) => { result.textContent = ""; });
+    fill();
+  };
+  fill();
+}
+
 async function renderShameless() {
   if (document.body.dataset.view !== "shameless") return;
   try {
@@ -368,6 +454,7 @@ async function renderShameless() {
       ? `Uchuu parle avec ${page.web_url ?? "Shameless"}. Un nouveau code remplace cette liaison.`
       : "Crée un code dans Shameless, Admin > Bot, puis colle-le ici. Il est valable 10 minutes.";
     renderShamelessForm(page);
+    renderTests(page);
     renderShamelessHealth(await call("GET", "/api/shameless/health"));
   } catch (error) {
     notify(error.message, true);

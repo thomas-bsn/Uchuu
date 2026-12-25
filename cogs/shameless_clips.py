@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 from discord.ext import commands
@@ -22,6 +23,8 @@ logger = logging.getLogger(__name__)
 # Rejeu du même `attachmentId` sur une panne transitoire : borné, l'API restant idempotente
 REPLAY_ATTEMPTS = 3
 REPLAY_DELAY_SECONDS = 2.0
+
+TEST_SECONDS = 600  # attente d'une vidéo après « Tester » dans /admin
 
 
 def _failure_message(error: ShamelessApiError) -> str:
@@ -54,6 +57,7 @@ class ShamelessClips(commands.Cog):
         self._api = api
         self._replay_attempts = replay_attempts
         self._replay_delay_seconds = replay_delay_seconds
+        self._tests: dict[int, float] = {}  # salon -> fin du test lancé depuis /admin
 
     async def cog_unload(self):
         if self._api is not None:
@@ -62,6 +66,9 @@ class ShamelessClips(commands.Cog):
     @commands.Cog.listener()
     async def on_message(self, message):
         """Chaque vidéo publiée dans le salon des clips part vers l'API."""
+        if self._test_running(message):
+            await self._reply(message, "\n".join(self._verdict(a) for a in message.attachments))
+            return
         if not self.settings.clips_enabled or self.settings.clips_channel_id is None:
             return  # coupé ou sans salon : dépôt des clips désactivé
         if getattr(message.channel, "id", None) != self.settings.clips_channel_id:
@@ -72,14 +79,33 @@ class ShamelessClips(commands.Cog):
         for attachment in message.attachments:
             await self._deposit(message, attachment)
 
+    def judge_next(self, channel_id: int) -> None:
+        """Test de /admin : la prochaine vidéo du salon est jugée, jamais envoyée."""
+        self._tests[channel_id] = time.monotonic() + TEST_SECONDS
+
+    def _test_running(self, message) -> bool:
+        if not message.attachments or getattr(message.author, "bot", False):
+            return False
+        return self._tests.pop(getattr(message.channel, "id", None), 0) > time.monotonic()
+
+    def _video(self, attachment):
+        return video_of(
+            filename=getattr(attachment, "filename", None),
+            content_type=getattr(attachment, "content_type", None),
+            size=attachment.size,
+            max_bytes=self.settings.clips_max_bytes,
+        )
+
+    def _verdict(self, attachment) -> str:
+        try:
+            self._video(attachment)
+        except ClipRefused as refusal:
+            return f"TEST · Vidéo refusée. {refusal}"
+        return "TEST · Cette vidéo serait acceptée. Elle n'est pas envoyée à Shameless."
+
     async def _deposit(self, message, attachment) -> None:
         try:
-            video = video_of(
-                filename=getattr(attachment, "filename", None),
-                content_type=getattr(attachment, "content_type", None),
-                size=attachment.size,
-                max_bytes=self.settings.clips_max_bytes,
-            )
+            video = self._video(attachment)
         except ClipRefused as refusal:
             # refus local (type, taille, vidéo vide) : rien à télécharger ni à transmettre
             await self._reply(message, str(refusal))
