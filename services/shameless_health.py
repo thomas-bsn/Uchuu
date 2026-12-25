@@ -18,7 +18,6 @@ PERMISSION_NAMES = {
     "embed_links": "Intégrer des liens",
     "read_message_history": "Voir les anciens messages",
     "connect": "Se connecter",
-    "move_members": "Déplacer des membres",
 }
 POST = ("view_channel", "send_messages", "embed_links")
 
@@ -32,7 +31,6 @@ class Feature:
 
 
 FEATURES = (
-    Feature("moves", "Déplacements vocaux", ("team1_voice_id", "team2_voice_id"), ("view_channel", "connect", "move_members")),
     Feature("links", "Liens de draft", ("spectator_channel_id",), ("view_channel", "send_messages")),
     Feature("announces", "Annonces et récaps", ("announce_channel_id",), POST),
     Feature("votes", "Votes GROSSE MERDE", ("vote_channel_id",), POST),
@@ -58,7 +56,7 @@ def _feature_health(settings, guild, feature: Feature) -> dict:
     channels = [guild.get_channel(channel_id) if guild and channel_id else None for channel_id in ids]
     problems = []
     if not all(ids):
-        problems.append("Aucun salon choisi." if len(ids) == 1 else "Il manque un salon vocal d'équipe.")
+        problems.append("Aucun salon choisi.")
     elif guild is None:
         problems.append("Serveur Discord introuvable.")
     elif not all(channels):

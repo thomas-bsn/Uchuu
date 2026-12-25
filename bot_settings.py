@@ -93,8 +93,6 @@ class BotSettings:
                 api_url=env.optional_str("SHAMELESS_API_URL"),
                 bot_to_api_key=env.optional_str("SHAMELESS_BOT_TO_API_KEY"),
                 guild_id=env.optional_int("SHAMELESS_GUILD_ID"),
-                team1_voice_id=env.optional_int("SHAMELESS_TEAM1_VOICE_ID"),
-                team2_voice_id=env.optional_int("SHAMELESS_TEAM2_VOICE_ID"),
                 announce_channel_id=env.optional_int("SHAMELESS_ANNOUNCE_CHANNEL_ID"),
                 vote_channel_id=env.optional_int("SHAMELESS_VOTE_CHANNEL_ID"),
                 vote_duration_seconds=env.float(

@@ -18,9 +18,9 @@ ANSWER = {**KEYS, "webUrl": "https://shameless.example"}
 PAGE = "https://bot.example"
 ZOO, CLUB = 2**60 + 1, 2**60 + 2
 EVERYTHING = {
-    "guild_id": str(ZOO), "team1_voice_id": "10", "team2_voice_id": "11", "announce_channel_id": "20",
+    "guild_id": str(ZOO), "announce_channel_id": "20",
     "vote_channel_id": "21", "pronostics_channel_id": None, "clips_channel_id": None, "spectator_channel_id": None,
-    "moves_enabled": True, "links_enabled": True, "announces_enabled": False,
+    "links_enabled": True, "announces_enabled": False,
     "votes_enabled": True, "pronostics_enabled": True, "clips_enabled": True,
 }
 
@@ -138,7 +138,7 @@ async def test_settings_apply_now_and_after_a_restart(admin, bot, guilds, shamel
     assert (await admin.put("/admin/api/shameless", json=EVERYTHING)).status_code == 204
 
     for settings in (bot.settings.shameless, await restarted_settings(shameless_db_path)):
-        assert (settings.guild_id, settings.team1_voice_id) == (ZOO, 10)
+        assert (settings.guild_id, settings.announce_channel_id) == (ZOO, 20)
         assert settings.pronostics_channel_id is None and settings.announces_enabled is False
         assert settings.bot_api_key == TEST_ENV["SHAMELESS_BOT_API_KEY"]  # pas lié depuis le site : variable gardée
 
@@ -146,7 +146,6 @@ async def test_settings_apply_now_and_after_a_restart(admin, bot, guilds, shamel
     assert page["settings"] == EVERYTHING
     assert page["guilds"][1] == {
         "id": str(ZOO), "name": "Zoo",
-        "voice": [{"id": "10", "name": "Équipe A"}, {"id": "11", "name": "Équipe B"}],
         "text": [{"id": "20", "name": "annonces"}, {"id": "21", "name": "votes"}],
     }
 
@@ -157,8 +156,7 @@ async def test_settings_apply_now_and_after_a_restart(admin, bot, guilds, shamel
     ({"vote_channel_id": "999"}, "votes"),  # n'existe pas
     ({"vote_channel_id": "30"}, "votes"),  # sur l'autre serveur
     ({"vote_channel_id": "10"}, "votes"),  # vocal
-    ({"team1_voice_id": "20"}, "Équipe A"),  # texte
-    ({"team2_voice_id": "10"}, "différents"),
+    ({"announce_channel_id": "10"}, "Salon des annonces"),  # vocal
 ])
 async def test_a_wrong_channel_is_refused_and_changes_nothing(admin, bot, guilds, changes, reason):  # noqa: F811
     before = bot.settings.shameless.vote_channel_id

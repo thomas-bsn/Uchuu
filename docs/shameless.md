@@ -16,7 +16,7 @@ Relier le bot à une autre adresse efface ce qui venait de l'ancien Shameless (e
 
 ## Réglages à chaud
 
-Page **Shameless** de `/admin` : serveur, vocaux des équipes, salons et un interrupteur par fonction. Le bot vérifie que chaque salon existe, sur le bon serveur et du bon type. Un réglage enregistré est gardé dans `SHAMELESS_DB_PATH` et passe avant sa variable `SHAMELESS_*`, même après un redémarrage. La durée du vote se règle dans Shameless.
+Page **Shameless** de `/admin` : serveur, salons et un interrupteur par fonction. Le bot vérifie que chaque salon existe, sur le bon serveur et du bon type. Un réglage enregistré est gardé dans `SHAMELESS_DB_PATH` et passe avant sa variable `SHAMELESS_*`, même après un redémarrage. La durée du vote se règle dans Shameless.
 
 Une fonction coupée ou sans salon ne fait rien et n'échoue pas : l'event est acquitté et les autres fonctions continuent. Un salon ou un serveur réglé puis supprimé, interdit au bot ou quitté est journalisé et passé de la même façon. Une panne passagère de Discord (`5xx`, réseau, serveur pas encore chargé au démarrage) répond `500` : Shameless retente. Un vote coupé avant sa clôture refuse les bulletins et n'annonce pas ses résultats ; des pronostics coupés abandonnent aussi les résultats en attente. Un réglage illisible en base est ignoré et signalé dans le journal.
 
@@ -36,7 +36,7 @@ Une fonction coupée ou sans salon ne fait rien et n'échoue pas : l'event est a
 ```
 
 - `api` vient d'un appel à `GET {api}/bot/sante` (5 s max). Un `404` veut dire que Shameless est trop ancien.
-- `features` : `moves`, `links`, `announces`, `votes`, `pronostics`, `clips`. Une fonction coupée est `ok`. Pour `moves`, `channel` est le vocal de l'Équipe A et `problem` parle des deux vocaux.
+- `features` : `links`, `announces`, `votes`, `pronostics`, `clips`. Une fonction coupée est `ok`.
 
 ## Tests depuis /admin
 
@@ -60,7 +60,6 @@ Carte **Tests** de la page **Shameless** : choisir un serveur, puis pour chaque 
 | `SHAMELESS_HANDLER_TIMEOUT_SECONDS` | Délai max d'un handler Discord avant réponse 504 (défaut 30). |
 | `SHAMELESS_CLAIM_LEASE_SECONDS` | Durée de réservation d'un event en cours de traitement (défaut 120). Passé ce délai (crash, timeout), un retry le reprend. Doit rester supérieur au timeout handler. |
 | `SHAMELESS_DB_PATH` | Fichier SQLite local (dédup webhooks, présences). En Docker : `/data/shameless.sqlite3`. |
-| `SHAMELESS_TEAM1_VOICE_ID`, `SHAMELESS_TEAM2_VOICE_ID` | Salons vocaux Team 1 / Team 2 (moves d'équipe). Il n'y a pas de vocal commun configuré : l'ancienne `SHAMELESS_SHARED_VOICE_ID` n'est plus lue (ignorée si encore présente). |
 | `SHAMELESS_ANNOUNCE_CHANNEL_ID` | Salon texte des annonces et récaps, et du lien spectateur sans salon à lui. |
 | `SHAMELESS_VOTE_CHANNEL_ID` | Salon texte des bulletins de vote (#15). |
 | `SHAMELESS_VOTE_DURATION_SECONDS` | Durée du vote après la fin de la Game (défaut 600 = 10 min), seulement si Shameless ne donne pas `votesFermentLe`. |
@@ -135,8 +134,7 @@ Réponses :
 L'`event_id` est réservé dans SQLite (`processing`) **avant** l'exécution du handler, puis marqué
 `done` après succès. Seul `done` répond `duplicate` : un event en cours, échoué, interrompu par un
 timeout ou par un crash du bot finit par être ré-exécuté par un retry (« au moins une fois »).
-Les effets Discord restent idempotents : un membre déjà dans son vocal d'équipe n'est pas
-re-déplacé, et chaque annonce / récap est gardé par `(type, series_id | game_id)` en SQLite.
+Les effets Discord restent idempotents : chaque annonce / récap est gardé par `(type, series_id | game_id)` en SQLite.
 
 Compromis restant (« au plus une fois » pour les messages) : la garde d'un message est posée
 juste avant `send`. Si Discord publie le message mais que le bot plante ou que le handler expire
@@ -144,9 +142,9 @@ avant d'avoir reçu la réponse, la garde est libérée (timeout) et le retry pe
 message (doublon possible), ou bien elle est conservée (crash) et le message n'est jamais
 republié. Ces cas exigent une panne au moment exact de l'envoi.
 
-## Moves d'équipe (`teams_formed`)
+## Équipes formées (`teams_formed`)
 
-Shameless envoie `teams_formed` quand le Picker valide les Teams et la Série, avant la Draft de champions. Snapshot attendu dans `data` :
+Shameless envoie `teams_formed` quand le Picker valide les Teams et la Série, avant la Draft de champions. Le bot s'en sert pour ouvrir les pronostics ; il ne déplace personne en vocal. Snapshot attendu dans `data` :
 
 ```json
 {
@@ -155,15 +153,6 @@ Shameless envoie `teams_formed` quand le Picker valide les Teams et la Série, a
   "team_b": { "name": "...", "players": [{ "discord_id": "222222222222222222" }] }
 }
 ```
-
-- Mapping unique (`services.shameless_payloads.team_voice_ids`) : Team A va dans `SHAMELESS_TEAM1_VOICE_ID`, Team B dans `SHAMELESS_TEAM2_VOICE_ID`, pour toute la Série et quel que soit le côté bleu/rouge.
-- Sont déplacés uniquement les Joueurs dont le `discord_id` est fourni (string, snowflake) et qui sont connectés à un vocal du serveur. Les Joueurs sans lien Discord, les membres hors vocal et les Spectateurs ne bougent pas.
-- Un membre déjà dans son vocal d'équipe n'est pas redéplacé. Si un move échoue (permissions, membre parti), l'erreur est loguée et les autres moves continuent.
-- Fonction coupée, serveur ou vocal d'équipe non réglé : personne ne bouge, l'event est acquitté.
-- Serveur quitté ou vocal d'équipe supprimé : personne ne bouge, c'est journalisé et l'event est acquitté. Serveur pas encore chargé, ou panne de Discord (`5xx`) : `500`, Shameless retente avec le même `event_id`.
-- Payload mal formé (Team absente, `players` null ou pas une liste, `discord_id` invalide) : la partie invalide est ignorée et loguée, le reste est traité et l'event est acquitté `processed`. Un retry ne réparerait jamais le payload, donc pas de boucle de `500`.
-- Un seul move par Série : `game_started` / `game_completed` ne déplacent personne. Les joueurs vont où ils veulent entre les Games et rejoignent leur vocal d'équipe quand ils veulent.
-- Permissions Discord requises sur les salons Team 1 et Team 2 : **View Channel**, **Connect** et **Move Members** (Discord exige que le bot puisse voir et rejoindre le salon cible pour y déplacer quelqu'un).
 
 ## Liens de draft (`captain_link` / `spectator_link`)
 
@@ -305,10 +294,10 @@ docker compose up -d --build
 - Scopes d'installation : `bot` et `applications.commands`.
 - Gateway intents privilégiés : `main.py` démarre avec `discord.Intents.all()`, qui demande **les trois** intents privilégiés. Activez-les tous dans *Bot > Privileged Gateway Intents*, sinon la connexion est refusée :
   - **Presence Intent** ;
-  - **Server Members Intent** (membres présents en vocal, Joueurs à déplacer) ;
+  - **Server Members Intent** (membres présents en vocal) ;
   - **Message Content Intent** (commandes préfixées des autres cogs, messages du salon des clips).
   L'intent `voice_states` (non privilégié) est indispensable.
-- Permissions serveur : **View Channel** sur **tous** les salons vocaux du serveur à observer (Picker et présences Spectateurs) ; **View Channel**, **Connect** et **Move Members** sur les salons Team 1 / Team 2.
+- Permissions serveur : **View Channel** sur **tous** les salons vocaux du serveur à observer (Picker et présences Spectateurs).
 - Salon d'annonce (`SHAMELESS_ANNOUNCE_CHANNEL_ID`) : **Send Messages** et **Embed Links**.
 - Salon des votes (`SHAMELESS_VOTE_CHANNEL_ID`) : **Send Messages** et **Embed Links** (bulletin, puis annonce des résultats).
 - Salon des pronostics (`SHAMELESS_PRONOSTICS_CHANNEL_ID`) : **Send Messages** et **Embed Links** ; le bot y publie un bulletin cliquable (menus d'interaction), il n'a besoin d'aucune permission spéciale pour recevoir les clics.

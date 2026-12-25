@@ -1,4 +1,4 @@
-"""Les dix tests de la page Shameless de /admin (#212).
+"""Les neuf tests de la page Shameless de /admin (#212).
 
 Mêmes rendus que les vrais messages, avec de faux joueurs. Rien ici ne touche l'API Shameless (sauf
 la santé) ni les bases des votes et pronostics : les choix d'un test restent en mémoire. Les
@@ -72,10 +72,9 @@ def _guild(bot, form: EssaiForm):
 
 def _channel(guild, form: EssaiForm, feature_key: str):
     """Le salon choisi, du bon type, où le bot a les permissions de la fonction testée."""
-    kind = guild.voice_channels if feature_key == "moves" else guild.text_channels
-    channel = next((c for c in kind if c.id == form.channel_id), None)
+    channel = next((c for c in guild.text_channels if c.id == form.channel_id), None)
     if channel is None:
-        raise EssaiError(f"Choisis un salon {'vocal' if feature_key == 'moves' else 'texte'} de {guild.name}.")
+        raise EssaiError(f"Choisis un salon texte de {guild.name}.")
     feature = next(f for f in FEATURES if f.key == feature_key)
     if missing := missing_permissions(guild, channel, feature):
         raise EssaiError(f"Permissions manquantes dans {channel.name} : {', '.join(missing)}.")
@@ -221,17 +220,6 @@ async def _run_vocal(bot, settings, form: EssaiForm) -> str:
     return f"Le bot choisirait {guild.get_channel(int(found['channel_id'])).name}, avec {', '.join(names)}. Personne n'a bougé."
 
 
-async def _run_deplacement(bot, settings, form: EssaiForm) -> str:
-    guild = _guild(bot, form)
-    member, channel = _member(guild, form), _channel(guild, form, "moves")
-    if member.voice is None or member.voice.channel is None:
-        raise EssaiError(f"{member.display_name} n'est pas en vocal sur {guild.name}.")
-    if member.voice.channel == channel:
-        return f"{member.display_name} est déjà dans {channel.name}."
-    await member.move_to(channel, reason="Test depuis /admin")
-    return f"{member.display_name} est maintenant dans {channel.name}."
-
-
 async def _run_clips(bot, settings, form: EssaiForm) -> str:
     channel = _channel(_guild(bot, form), form, "clips")
     bot.get_cog("ShamelessClips").judge_next(channel.id)
@@ -260,20 +248,18 @@ async def _run_connexion(bot, settings, form: EssaiForm) -> str:
 
 async def _run_permissions(bot, settings, form: EssaiForm) -> str:
     guild = _guild(bot, form)
-    channels = [c for c in (*guild.text_channels, *guild.voice_channels) if form.channel_id in (None, c.id)]
+    channels = [c for c in guild.text_channels if form.channel_id in (None, c.id)]
     if not channels:
         raise EssaiError(f"Choisis un salon de {guild.name}.")
     lines = []
     for channel in channels:
-        voice = channel in guild.voice_channels
         needed: dict[str, list[str]] = {}
         for feature in FEATURES:
-            if voice == (feature.key == "moves"):
-                for name in missing_permissions(guild, channel, feature):
-                    needed.setdefault(name, []).append(feature.label)
+            for name in missing_permissions(guild, channel, feature):
+                needed.setdefault(name, []).append(feature.label)
         if needed:
             details = " ; ".join(f"{name} ({', '.join(labels)})" for name, labels in needed.items())
-            lines.append(f"{'' if voice else '#'}{channel.name} : {details}")
+            lines.append(f"#{channel.name} : {details}")
     if lines:
         raise EssaiError("Il manque au bot :\n" + "\n".join(lines))
     return "Rien ne manque dans ce salon." if form.channel_id else "Rien ne manque, dans aucun salon."
@@ -286,7 +272,6 @@ TESTS = {
     "capitaine": _run_capitaine,
     "spectateur": _run_spectateur,
     "vocal": _run_vocal,
-    "deplacement": _run_deplacement,
     "clips": _run_clips,
     "connexion": _run_connexion,
     "permissions": _run_permissions,

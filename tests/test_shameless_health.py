@@ -3,7 +3,7 @@ import httpx
 import pytest
 
 from tests.conftest import SHAMELESS_BOT_API_KEY
-from tests.fakes import ANNOUNCE, TEAM1, TEAM2, FakeBot, sign_webhook
+from tests.fakes import ANNOUNCE, FakeBot, sign_webhook
 
 HEALTH = "/internal/shameless/health"
 AUTH = {"Authorization": f"Bearer {SHAMELESS_BOT_API_KEY}"}
@@ -44,7 +44,7 @@ async def test_a_healthy_bot(client, guild, shameless_online):
     assert health["guild"] == {"id": str(guild.id), "name": "Zoo"}
     assert health["webhook_signature_ok"] is True
     assert health["api"] == {"ok": True, "error": None}
-    assert [f["key"] for f in health["features"]] == ["moves", "links", "announces", "votes", "pronostics", "clips"]
+    assert [f["key"] for f in health["features"]] == ["links", "announces", "votes", "pronostics", "clips"]
     channel = {"id": str(ANNOUNCE), "name": "annonces"}
     announces = feature(health, "announces")
     assert (announces["enabled"], announces["channel"], announces["ok"], announces["problem"]) == (True, channel, True, None)
@@ -58,17 +58,12 @@ async def test_a_wrong_signature_is_reported(client, guild, shameless_online):
 
 async def test_missing_permissions_and_channels_are_named(client, guild, shameless_online, shameless_settings):
     guild.get_channel(ANNOUNCE).denied = ("send_messages", "embed_links")
-    guild.get_channel(TEAM1).name = "Équipe A"
-    guild.get_channel(TEAM2).name = "Équipe B"
-    guild.get_channel(TEAM2).denied = ("move_members",)
     shameless_settings.vote_channel_id = 4242  # salon supprimé
 
     health = await read(client)
 
     problems = {f["key"]: f["problem"] for f in health["features"]}
     assert "Envoyer des messages, Intégrer des liens" in problems["announces"]
-    assert "Équipe B" in problems["moves"] and "Déplacer des membres" in problems["moves"]
-    assert "Équipe A" not in problems["moves"]
     assert "introuvable" in problems["votes"]
     assert problems["pronostics"] == "Aucun salon choisi."
     assert not any(f["ok"] for f in health["features"])

@@ -19,12 +19,6 @@ logger = logging.getLogger(__name__)
 TEAM_KEYS = ("A", "B")
 
 
-def team_voice_ids(settings) -> dict[str, int | None]:
-    """Team A -> vocal Team 1, Team B -> vocal Team 2, pour toute la Série (pas de lien
-    avec les côtés bleu/rouge)."""
-    return {"A": settings.team1_voice_id, "B": settings.team2_voice_id}
-
-
 def teams_of(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """{"A": team_a, "B": team_b}, seulement les Teams présentes et bien formées."""
     teams = {}
