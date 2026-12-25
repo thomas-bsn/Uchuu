@@ -73,6 +73,19 @@ async def test_a_member_discord_refuses_does_not_block_the_others(cog, guild, fa
     assert roles_of(member) == ["Cost A"]
 
 
+async def test_roles_are_given_even_when_discord_refuses_to_place_them(cog, guild, fake_api, monkeypatch):
+    member = guild.add_member(1)
+    fake_api.costs = {"1": "C"}
+
+    async def refuse(*_args, **_kwargs):
+        raise discord.Forbidden(type("R", (), {"status": 403, "reason": "Forbidden"})(), "Missing Permissions")
+
+    monkeypatch.setattr(guild, "edit_role_positions", refuse)
+    await cog.sync()
+
+    assert roles_of(member) == ["Cost C"]
+
+
 async def test_a_missing_right_is_explained_and_stops_everything(cog, guild, fake_api, shameless_settings):
     member = guild.add_member(1)
     fake_api.costs = {"1": "C"}

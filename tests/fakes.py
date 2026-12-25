@@ -5,6 +5,7 @@ Aucun appel Discord réel : les fakes enregistrent ce que le bot *ferait*
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import json
@@ -71,16 +72,18 @@ class FakeMember:
             self.roles.remove(role)
 
 
-@dataclass(order=True)
+@functools.total_ordering
+@dataclass(eq=False)
 class FakeRole:
-    """Comme discord.Role : se compare par sa place."""
+    """Comme discord.Role : se compare par sa place, puis le plus ancien est le plus haut."""
     position: int
     id: int
-    name: str = field(compare=False)
-    colour: Any = field(default=None, compare=False)
-    permissions: Any = field(default=None, compare=False)
+    name: str
+    colour: Any = None
+    permissions: Any = None
 
-    __hash__ = object.__hash__
+    def __lt__(self, other) -> bool:
+        return (self.position, -self.id) < (other.position, -other.id)
 
 
 @dataclass
@@ -275,17 +278,18 @@ class FakeGuild:
         return in_voice + [m for m in self.extra_members if m not in in_voice]
 
     async def create_role(self, *, name, colour, permissions, reason=None) -> FakeRole:
-        """Tout en bas, comme Discord : les autres montent d'une place."""
-        for role in self.roles[1:]:
-            role.position += 1
+        """À la place 1, sans décaler les autres : plusieurs rôles peuvent partager une place."""
         role = FakeRole(1, max(r.id for r in self.roles) + 1, name, colour, permissions)
-        self.roles.insert(1, role)
+        self.roles = sorted([*self.roles, role])
         return role
 
     async def edit_role_positions(self, positions, *, reason=None):
+        above = [role for role in self.roles if role >= self.me.top_role]
         for role, position in positions.items():
             role.position = position
         self.roles.sort()
+        # un bot ne range que les rôles sous le sien
+        assert [role for role in self.roles if role >= self.me.top_role] == above
 
     def add_voice_channel(self, channel_id: int, members=(), name: str = "voice") -> FakeVoiceChannel:
         channel = FakeVoiceChannel(channel_id, list(members), position=len(self.voice_channels), name=name, guild=self)

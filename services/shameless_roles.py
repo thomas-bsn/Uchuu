@@ -45,10 +45,15 @@ async def _create_missing(guild) -> dict[str, discord.Role]:
         )
     # Discord crée un rôle tout en bas, et la couleur d'un pseudo vient de son rôle le plus haut :
     # on les monte juste sous le bot, une seule fois, pour respecter un rangement fait à la main ensuite
-    ours = {role.id for role in roles.values()}
-    others = [role for role in guild.roles[1:] if role < guild.me.top_role and role.id not in ours]
-    order = [*others, *(roles[tier] for tier in COLOURS)]
-    await guild.edit_role_positions({role: position for position, role in enumerate(order, 1)}, reason=REASON)
+    # La liste entière, sans trou : Discord peut donner la même place à plusieurs rôles
+    ours, top = {role.id for role in roles.values()}, guild.me.top_role
+    others = [role for role in guild.roles if role.id not in ours]
+    below = [role for role in others if role < top]
+    order = [*below, *(roles[tier] for tier in COLOURS), *others[len(below):]]
+    try:
+        await guild.edit_role_positions({role: position for position, role in enumerate(order)}, reason=REASON)
+    except discord.HTTPException as error:  # mal placés, les rôles marchent quand même
+        logger.warning("shameless: rôles de cost créés mais pas placés sous le bot : %s", error)
     return roles
 
 
