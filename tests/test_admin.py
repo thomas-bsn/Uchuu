@@ -565,23 +565,33 @@ async def test_the_reveal_vote_from_the_page(santa, bot, inbox, monkeypatch):
 
 async def test_the_vote_test_has_working_menus_and_saves_nothing(admin, bot, inbox):
     aid = Exchange(admin, bot, "aid")
-    shown, answers = {}, []
+    shown = {}
 
     async def show(content=None, **message):
         shown.update(message, content=content)
         return SimpleNamespace(edit=show)
 
-    async def reply(text, ephemeral):
-        answers.append(text)
-
     granted = SimpleNamespace(view_channel=True, send_messages=True, embed_links=True, attach_files=True)
     bot.guilds[0].text_channels = [SimpleNamespace(id=20, name="essais", send=show, permissions_for=lambda _me: granted)]
     assert (await admin.post(f"{aid.url}/tests/vote", json={"channel_id": "20"})).status_code == 200
-    click = SimpleNamespace(user=SimpleNamespace(id=77), response=SimpleNamespace(edit_message=show), followup=SimpleNamespace(send=reply))
-    dates, _places, finish = shown["view"].children
-    dates._values = ["1"]
-    await dates.callback(click)
-    assert "4 sur 6 ont voté" in shown["embed"].description and "dimanche, 15 h" in answers[0] and "TEST" in answers[0]
-    await finish.callback(click)
+    private = {}
+
+    async def show_private(content=None, view=None, ephemeral=True):
+        private.update(content=content, view=view)
+
+    def click(item=None, values=()):
+        rows = [SimpleNamespace(children=[i._underlying for i in private["view"].children])] if private else []
+        return SimpleNamespace(user=SimpleNamespace(id=77), data={"custom_id": item and item.custom_id, "values": values}, message=SimpleNamespace(components=rows),
+                               response=SimpleNamespace(send_message=show_private, edit_message=show_private))
+
+    start, finish = shown["view"].children
+    await start.callback(click())
+    for menu in (0, 1):
+        item = private["view"].children[menu]
+        await item.callback(click(item, ["1"]))
+    await private["view"].children[2].callback(click())
+    assert "4 sur 6 ont voté" in shown["embed"].description
+    assert "dimanche, 15 h, IRL" in private["content"] and "TEST" in private["content"]
+    await finish.callback(SimpleNamespace(response=SimpleNamespace(edit_message=show)))
 
     assert shown["view"] is None and "décidé" in shown["embed"].title and "TEST" in shown["content"]

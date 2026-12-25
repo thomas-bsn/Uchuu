@@ -1357,6 +1357,39 @@ async def test_a_crowded_signup_message_fits_in_an_embed():
 # INFOS ET VOTE DE LA RÉVÉLATION
 # =========================
 
+class Ballot:
+    """Une personne devant le vote : elle clique, choisit, valide. Le bulletin est ce que Discord garderait affiché."""
+
+    def __init__(self, bot, channel, user):
+        self.bot, self.channel, self.user = bot, channel, user
+        self.text, self.view = None, None
+
+    async def click(self, custom_id, values=(), private=True):
+        async def show(content=None, view=None, ephemeral=True):
+            assert ephemeral
+            self.text, self.view = content, view
+
+        rows = [SimpleNamespace(children=[item._underlying for item in self.view.children])] if private and self.view else []
+        message = SimpleNamespace(components=rows, flags=SimpleNamespace(ephemeral=private))
+        interaction = SimpleNamespace(user=self.user, message=message, data={"custom_id": custom_id, "values": [str(v) for v in values]},
+                                      response=SimpleNamespace(send_message=show, edit_message=show))
+        for cog in ("SecretSanta", "SecretAid"):
+            await self.bot.get_cog(cog).on_interaction(interaction)
+        return self.text
+
+    async def open(self):
+        return await self.click("reveal:1:ouvrir", private=False)
+
+    async def vote(self, dates, places):
+        await self.open()
+        await self.click("reveal:1:dates", dates)
+        await self.click("reveal:1:lieux", places)
+        return await self.click("reveal:1:voter")
+
+    def ticked(self):
+        return [[int(o.value) for o in select.options if o.default] for select in self.view.children[:2]]
+
+
 async def infos_of(cog, guild, user):
     ctx = FakeCtx(guild, user, authorized=guild is None)  # en MP, l'identité compte ; sur le serveur, tout le monde a le droit
     await cog.infos.callback(cog, ctx)
@@ -1389,8 +1422,7 @@ async def test_infos_fill_up_from_the_signups_to_the_reveal(aid, bot, board):
 
     await aid.vote.callback(aid, ctx, dates="samedi, 21 h ; dimanche, 15 h ;")
     assert "Vote pour la date" in await infos_of(aid, guild, users[1])
-    await press(bot, board, users[1], custom_id="reveal:1:dates", values=["1"])
-    await press(bot, board, users[1], custom_id="reveal:1:lieux", values=["1"])
+    await Ballot(bot, board, users[1]).vote([1], [1])
     await aid.vote_close.callback(aid, ctx)
     text = await infos_of(aid, guild, users[1])
     assert "Date** : dimanche, 15 h" in text and "Lieu** : IRL" in text and "Vote pour" not in text
@@ -1408,28 +1440,41 @@ async def voting(cog, bot, board):
     return users
 
 
-async def test_participants_pick_several_dates_and_places(cog, bot, board, voting):
-    async def choose(user, menu, *values):
-        (answer,) = await press(bot, board, user, custom_id=f"reveal:1:{menu}", values=values)
-        return answer
+async def test_participants_choose_everything_then_vote_and_can_change(cog, bot, board, voting):
+    ballot = Ballot(bot, board, voting[0])
+    await ballot.open()
+    assert [option.label for option in ballot.view.children[0].options] == ["samedi", "dimanche"]
+    assert ballot.view.children[2].disabled
+    await ballot.click("reveal:1:dates", [1, 0])
+    assert ballot.view.children[2].disabled and ballot.ticked() == [[0, 1], []]  # il manque le lieu
+    await ballot.click("reveal:1:lieux", [0, 1])
+    assert not ballot.view.children[2].disabled and ballot.ticked() == [[0, 1], [0, 1]]
+    assert cog.store.ballots(1) == {} and "0 sur 3 ont voté" in board.message  # rien ne compte avant le bouton
+    assert "samedi, dimanche, En vocal, IRL" in await ballot.click("reveal:1:voter")
+    assert "1 sur 3 ont voté" in board.message
 
-    assert [option.label for option in board.view.children[0].options] == ["samedi", "dimanche"]
-    assert "reste à choisir vocal" in await choose(voting[0], "dates", "0", "1")
-    assert "samedi, dimanche, En vocal, IRL" in await choose(voting[0], "lieux", "0", "1")  # l'autre menu garde ses choix
-    await choose(voting[1], "dates", "1")
-    await choose(voting[2], "dates", "0")
-    assert "vide" in await choose(voting[2], "dates")  # tout décocher retire le vote
-    assert "pour les participants" in await choose(voting[3], "dates", "0")
-    assert "**1** · samedi" in board.message and "**2** · dimanche" in board.message and "2 sur 3 ont voté" in board.message
-    assert all(p.informed for p in cog.store.people(latest(cog).id))
+    await ballot.open()
+    assert ballot.ticked() == [[0, 1], [0, 1]] and ballot.view.children[2].label == "Modifier mon vote"
+    await ballot.click("reveal:1:dates", [1])
+    await ballot.click("reveal:1:voter")
+    await Ballot(bot, board, voting[1]).vote([1], [0])
+    assert "**0** · samedi" in board.message and "**2** · dimanche" in board.message and "2 sur 3 ont voté" in board.message
 
+    outsider = Ballot(bot, board, voting[3])
+    assert "réservé aux participants" in await outsider.open() and outsider.view is None
+    assert "réservé" in await outsider.click("reveal:1:voter")
+
+    late = Ballot(bot, board, voting[2])
+    await late.open()
+    await late.click("reveal:1:dates", [0])
+    await late.click("reveal:1:lieux", [1])
     assert await cog.close_vote(cog.store.vote(1)) == "dimanche, En vocal"
-
     draw = latest(cog)
     assert (draw.date, draw.place, draw.budget) == ("dimanche", "En vocal", exchanges.BUDGET)
     assert not any(p.informed for p in cog.store.people(draw.id))  # les nouvelles infos sont à renvoyer
     assert "c’est décidé" in board.message and board.view is None
-    assert "fermé" in await choose(voting[2], "dates", "0")
+    assert "fermé" in await late.click("reveal:1:voter") and "fermé" in await late.open()  # bulletin resté ouvert
+    assert len(cog.store.ballots(1)) == 2
 
 
 async def test_a_vote_closes_by_itself_and_an_empty_one_changes_nothing(cog, board, voting, monkeypatch):
@@ -1443,7 +1488,7 @@ async def test_a_vote_closes_by_itself_and_an_empty_one_changes_nothing(cog, boa
 
 
 async def test_ending_the_draw_ends_its_vote_without_setting_a_date(cog, bot, board, voting):
-    await press(bot, board, voting[0], custom_id="reveal:1:dates", values=["1"])
+    await Ballot(bot, board, voting[0]).vote([1], [0])
     draw = latest(cog)
 
     await cog.finish(draw, "cancelled")

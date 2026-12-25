@@ -628,7 +628,7 @@ function exchangeAdd(kind, guildId, people) {
 
 const EXCHANGE_TESTS = [
   ["inscription", "Inscriptions", "Le message avec ses boutons, qui marchent. « Fermer maintenant », dans Discord, montre la fin.", "Poster", "channel"],
-  ["vote", "Vote de la révélation", "Dates, vocal ou IRL, avec des menus qui marchent. « Fermer maintenant » montre le résultat.", "Poster", "channel"],
+  ["vote", "Vote de la révélation", "Dates, vocal ou IRL, avec un bulletin qui marche. « Fermer maintenant » montre le résultat.", "Poster", "channel"],
   ["tirage", "Tirage", "Le MP avec l'affiche. La personne à qui offrir est inventée.", "Envoyer", "person"],
   ["infos", "Infos du cadeau", "Participants, budget, livraison, date et lieu : ceux du tirage en cours, ou des faux.", "Envoyer", "person"],
   ["rappel", "Rappel", "L'échange approche, pense à ton cadeau.", "Envoyer", "person"],

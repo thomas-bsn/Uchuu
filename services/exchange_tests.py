@@ -21,12 +21,14 @@ from services.exchanges import (
     Signup,
     Vote,
     ask_message,
+    ballot_message,
     cancelled_message,
     check_can_post,
     default_draw,
     draw_pairs,
     gift_message,
     info_message,
+    read_ballot,
     remind_message,
     send_dm,
     signup_answer,
@@ -124,7 +126,7 @@ async def _inscription(cog, guild, form) -> str:
 
 
 async def _vote(cog, guild, form) -> str:
-    """Le vrai vote, avec de vrais menus ; les bulletins restent en mémoire."""
+    """Le vrai vote, avec son vrai bulletin ; les bulletins restent en mémoire."""
     channel = _channel(guild, form)
     try:
         check_can_post(guild, channel)
@@ -133,28 +135,40 @@ async def _vote(cog, guild, form) -> str:
     key, draw = f"test-{secrets.token_hex(6)}", default_draw(cog.kind, guild.id, await cog.free_name(guild.id))
     vote = Vote(0, 0, channel.id, None, ["samedi, 21 h", "dimanche, 15 h", "dimanche, 21 h"], time.time() + VIEW_SECONDS, False)
     ballots = {1: ([0, 2], [0]), 2: ([2], [0, 1]), 3: ([1, 2], [1])}
-    view = vote_view(vote, key, VIEW_SECONDS)
+    view = vote_view(key, VIEW_SECONDS)
 
     def shown(state: Vote) -> dict:
         total = len(TEST_PEOPLE) + sum(user_id > len(TEST_PEOPLE) for user_id in ballots)
         return marked({**vote_box(cog.kind, draw, state, ballots, total), "view": view if state.open else None}, NOTE)
 
-    def answer(menu: int, select: discord.ui.Select):
-        async def callback(interaction: discord.Interaction) -> None:
-            ballot = list(ballots.get(interaction.user.id, ([], [])))
-            ballot[menu] = sorted(map(int, select.values))
-            ballots[interaction.user.id] = tuple(ballot)
-            await interaction.response.edit_message(**shown(vote))
-            await interaction.followup.send(f"{vote_answer(vote, ballots[interaction.user.id])}\n-# {NOTE}", ephemeral=True)
-        return callback
+    def private(user_id: int, ballot) -> dict:
+        """Le bulletin privé, dont les menus et le bouton répondent."""
+        message = ballot_message(vote, key, ballot, user_id in ballots, VIEW_SECONDS)
+        dates, places, button = message["view"].children
 
-    for menu, select in enumerate(view.children):
-        select.callback = answer(menu, select)
-    await _finishable(channel, view, key, await vote_message(cog.kind, draw, vote, 0), lambda closed: shown(replace(vote, closed=closed)))
-    return f"Posté dans #{channel.name}. Choisis dans les menus, puis clique sur « Fermer maintenant »."
+        async def choose(interaction: discord.Interaction) -> None:
+            menu = interaction.data["custom_id"].rpartition(":")[2]
+            await interaction.response.edit_message(**private(user_id, read_ballot(interaction.message, menu, interaction.data["values"])))
+
+        async def submit(interaction: discord.Interaction) -> None:
+            ballots[user_id] = read_ballot(interaction.message)
+            await interaction.response.edit_message(content=f"{vote_answer(vote, ballots[user_id])}\n-# {NOTE}", view=None)
+            await posted.edit(**shown(vote))
+
+        dates.callback = places.callback = choose
+        button.callback = submit
+        return message
+
+    async def start(interaction: discord.Interaction) -> None:
+        user_id = interaction.user.id
+        await interaction.response.send_message(**private(user_id, ballots.get(user_id, ([], []))), ephemeral=True)
+
+    view.children[0].callback = start
+    posted = await _finishable(channel, view, key, await vote_message(cog.kind, draw, vote, 0), lambda closed: shown(replace(vote, closed=closed)))
+    return f"Posté dans #{channel.name}. Vote, puis clique sur « Fermer maintenant »."
 
 
-async def _finishable(channel, view: discord.ui.View, key: str, message: dict, shown) -> None:
+async def _finishable(channel, view: discord.ui.View, key: str, message: dict, shown) -> discord.Message:
     """Poste le message avec « Fermer maintenant » ; il se ferme aussi tout seul, une heure après le dernier clic."""
     async def finish(interaction: discord.Interaction) -> None:
         await interaction.response.edit_message(**shown(True))
@@ -168,6 +182,7 @@ async def _finishable(channel, view: discord.ui.View, key: str, message: dict, s
     view.add_item(FinishButton("Fermer maintenant", key, finish))
     view.on_timeout = on_timeout
     posted = await channel.send(**{**message, **shown(False)})
+    return posted
 
 
 async def _merci(cog, guild, form) -> str:

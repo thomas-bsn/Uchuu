@@ -45,6 +45,7 @@ from services.exchanges import (
     Signup,
     Vote,
     ask_message,
+    ballot_message,
     cancelled_message,
     check_can_post,
     deliver,
@@ -52,6 +53,7 @@ from services.exchanges import (
     gift_message,
     info_message,
     read_signups,
+    read_ballot,
     remind_message,
     send_dm,
     signup_answer,
@@ -553,26 +555,36 @@ class ExchangeCog(commands.Cog):
                 logger.warning("%s : message d'inscription non mis à jour", self.kind.title)
         await interaction.followup.send(signup_answer(self.kind, signup, joining, changed), ephemeral=True)
 
-    async def _vote_click(self, interaction: discord.Interaction, vote_id: str, menu: str) -> None:
-        vote = await asyncio.to_thread(self.store.vote, int(vote_id))
-        draw = await asyncio.to_thread(self.store.draw, vote.draw_id) if vote else None
+    async def _vote_click(self, interaction: discord.Interaction, vote_id: str, action: str) -> None:
+        """« Voter » ouvre un bulletin privé ; ses menus gardent les choix, son bouton les enregistre."""
+        def read():
+            vote = self.store.vote(int(vote_id))
+            draw = self.store.draw(vote.draw_id) if vote else None
+            return (vote, draw, self.store.people(draw.id), self.store.ballots(vote.id)) if draw else (None, None, [], {})
+
+        vote, draw, people, ballots = await asyncio.to_thread(read)
         if draw is None or draw.kind != self.kind.key:
             return  # l'autre échange répond
-        await interaction.response.defer()
-        people = await asyncio.to_thread(self.store.people, draw.id)
-        if interaction.user.id not in {p.id for p in people}:
-            await interaction.followup.send(f"🤷 Ce vote est pour les participants de **{draw.name}**.", ephemeral=True)
+        user, response, private = interaction.user, interaction.response, interaction.message.flags.ephemeral
+        refusal = ("🔒 Le vote est fermé." if not vote.open else
+                   f"🤷 Ce vote est réservé aux participants de **{draw.name}**." if user.id not in {p.id for p in people} else None)
+        key, voted = f"reveal:{vote.id}", user.id in ballots
+        if not private:  # le message du salon
+            message = {"content": refusal} if refusal else ballot_message(vote, key, ballots.get(user.id, ([], [])), voted)
+            await response.send_message(**message, ephemeral=True)
+            return
+        ballot = read_ballot(interaction.message, action, interaction.data.get("values", ()))
+        if not refusal and action != "voter":
+            await response.edit_message(**ballot_message(vote, key, ballot, voted))
+            return
+        if not refusal and not await asyncio.to_thread(self.store.cast, vote.id, user.id, *ballot):
+            refusal = "🔒 Le vote est fermé."
+        await response.edit_message(content=refusal or vote_answer(vote, ballot), view=None)
+        if refusal:
             return
         async with self._message_lock:
-            chosen = [int(value) for value in interaction.data["values"]]
-            await asyncio.to_thread(lambda: self.store.cast(vote.id, interaction.user.id, **{"dates" if menu == "dates" else "places": chosen}))
-            vote = await asyncio.to_thread(self.store.vote, vote.id)
-            ballots = await asyncio.to_thread(self.store.ballots, vote.id)
-            try:
-                await interaction.edit_original_response(**vote_box(self.kind, draw, vote, ballots, len(people)))
-            except discord.HTTPException:  # le vote compte quand même : la réponse doit partir
-                logger.warning("%s : message du vote non mis à jour", self.kind.title)
-        await interaction.followup.send(vote_answer(vote, ballots.get(interaction.user.id, ([], []))), ephemeral=True)
+            vote, draw, people, ballots = await asyncio.to_thread(read)
+            await self._update(vote, vote_box(self.kind, draw, vote, ballots, len(people)))
 
     @staticmethod
     def _is_admin(ctx) -> bool:

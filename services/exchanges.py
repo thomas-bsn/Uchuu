@@ -133,7 +133,8 @@ class Vote:
         return not self.closed and time.time() < self.ends_at
 
 
-Ballots = dict[int, tuple[list[int], list[int]]]
+Ballot = tuple[list[int], list[int]]
+Ballots = dict[int, Ballot]
 
 
 @dataclass(frozen=True)
@@ -224,13 +225,32 @@ def vote_result(vote: Vote, ballots: Ballots) -> tuple[str | None, str | None]:
     return first(vote.dates, [b[0] for b in ballots.values()]), first(PLACES, [b[1] for b in ballots.values()])
 
 
-def vote_view(vote: Vote, key: str, timeout: float | None = None) -> discord.ui.View:
+def vote_view(key: str, timeout: float | None = None) -> discord.ui.View:
+    return discord.ui.View(timeout=timeout).add_item(
+        discord.ui.Button(label="Voter", emoji="🗳️", style=discord.ButtonStyle.primary, custom_id=f"{key}:ouvrir"))
+
+
+def ballot_message(vote: Vote, key: str, ballot: Ballot, voted: bool, timeout: float | None = None) -> dict[str, Any]:
+    """Le bulletin privé. Les choix en cours sont ceux cochés dans le message : rien ne compte avant le bouton."""
     view = discord.ui.View(timeout=timeout)
-    for name, placeholder, labels in (("dates", "📅 Les dates qui te vont", vote.dates), ("lieux", "📍 En vocal ou IRL ?", PLACES)):
+    for name, placeholder, labels, chosen in (("dates", "📅 Les dates qui te vont", vote.dates, ballot[0]), ("lieux", "📍 En vocal ou IRL ?", PLACES, ballot[1])):
         view.add_item(discord.ui.Select(
             custom_id=f"{key}:{name}", placeholder=placeholder, min_values=0, max_values=len(labels),
-            options=[discord.SelectOption(label=label, value=str(index)) for index, label in enumerate(labels)]))
-    return view
+            options=[discord.SelectOption(label=label, value=str(index), default=index in chosen) for index, label in enumerate(labels)]))
+    view.add_item(discord.ui.Button(label="Modifier mon vote" if voted else "Voter", emoji="🗳️", style=discord.ButtonStyle.success,
+                                    custom_id=f"{key}:voter", disabled=not all(ballot)))
+    text = "Prends tout ce qui te va dans les deux menus, puis valide."
+    return {"content": text + (" Ton vote actuel est déjà coché." if voted else ""), "view": view}
+
+
+def read_ballot(message: discord.Message, menu: str = "", values: list[str] = ()) -> Ballot:
+    """Les choix cochés dans un bulletin privé, une fois `menu` changé en `values`."""
+    chosen = {"dates": [], "lieux": []}
+    for select in (item for row in message.components for item in row.children if hasattr(item, "options")):
+        chosen[select.custom_id.rpartition(":")[2]] = [int(option.value) for option in select.options if option.default]
+    if menu in chosen:
+        chosen[menu] = sorted(map(int, values))
+    return chosen["dates"], chosen["lieux"]
 
 
 def vote_box(kind: Kind, draw: Draw, vote: Vote, ballots: Ballots, total: int) -> dict[str, Any]:
@@ -245,8 +265,8 @@ def vote_box(kind: Kind, draw: Draw, vote: Vote, ballots: Ballots, total: int) -
     counts = (f"📅 **Quand**\n{lines(vote.dates, [b[0] for b in ballots.values()])}\n\n"
               f"📍 **Où**\n{lines(PLACES, [b[1] for b in ballots.values()])}\n\n🗳️ {voters} sur {total} ont voté")
     if vote.open:
-        text = f"Prends tout ce qui te va : plusieurs dates, et vocal, IRL ou les deux.\n⏳ Le vote ferme <t:{int(vote.ends_at)}:R>\n\n{counts}"
-        return {**_box(kind, f"{kind.emoji} {draw.name} : on ouvre quand ?", text), "view": vote_view(vote, f"reveal:{vote.id}")}
+        text = f"Plusieurs dates possibles, et vocal, IRL ou les deux. Ton vote se change jusqu'à la fermeture.\n⏳ Le vote ferme <t:{int(vote.ends_at)}:R>\n\n{counts}"
+        return {**_box(kind, f"{kind.emoji} {draw.name} : on ouvre quand ?", text), "view": vote_view(f"reveal:{vote.id}")}
     result = vote_result(vote, ballots)
     text = f"🎙️ **Révélation** : {discord.utils.escape_markdown(', '.join(filter(None, result)))}" if any(result) else "Personne n'a voté : rien ne change."
     return {**_box(kind, f"{kind.emoji} {draw.name} : {'c’est décidé' if any(result) else 'vote fermé'}", f"{text}\n\n{counts}"), "view": None}
@@ -257,15 +277,9 @@ async def vote_message(kind: Kind, draw: Draw, vote: Vote, total: int) -> dict[s
     return {**vote_box(kind, draw, vote, {}, total), **({"file": file} if file else {})}
 
 
-def vote_answer(vote: Vote, ballot: tuple[list[int], list[int]]) -> str:
-    if not vote.open:
-        return "🔒 Le vote est fermé."
-    dates, places = ballot
-    chosen = [vote.dates[i] for i in dates], [PLACES[i] for i in places]
-    if not any(chosen):
-        return "👌 Ton vote est vide, il ne compte pas."
-    missing = "" if all(chosen) else "\nIl te reste à choisir " + ("la date." if places else "vocal ou IRL.")
-    return f"🗳️ C'est noté : {discord.utils.escape_markdown(', '.join(chosen[0] + chosen[1]))}.{missing}"
+def vote_answer(vote: Vote, ballot: Ballot) -> str:
+    chosen = [vote.dates[i] for i in ballot[0]] + [PLACES[i] for i in ballot[1]]
+    return f"✅ A voté : {discord.utils.escape_markdown(', '.join(chosen))}.\nTu peux changer d'avis jusqu'à la fermeture, avec le même bouton."
 
 
 def default_draw(kind: Kind, guild_id: int, name: str) -> Draw:
@@ -758,15 +772,12 @@ class ExchangeStore(SqliteStore):
         with self._conn() as conn:
             conn.execute("DELETE FROM exchange_votes WHERE id = ?", (vote_id,))
 
-    def cast(self, vote_id: int, user_id: int, *, dates: list[int] | None = None, places: list[int] | None = None) -> None:
-        """Un menu à la fois : l'autre garde ses choix. Sans effet sur un vote fermé."""
+    def cast(self, vote_id: int, user_id: int, dates: list[int], places: list[int]) -> bool:
+        """Remplace le bulletin précédent. False si le vote est fermé."""
         with self._conn() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            if conn.execute("SELECT 1 FROM exchange_votes WHERE id = ? AND NOT closed AND ends_at > ?", (vote_id, time.time())).fetchone():
-                conn.execute("INSERT OR IGNORE INTO exchange_ballots (vote_id, user_id) VALUES (?, ?)", (vote_id, user_id))
-                conn.execute("UPDATE exchange_ballots SET dates = COALESCE(?, dates), places = COALESCE(?, places) WHERE vote_id = ? AND user_id = ?",
-                             (*(None if chosen is None else json.dumps(sorted(chosen)) for chosen in (dates, places)), vote_id, user_id))
-            conn.execute("COMMIT")
+            return conn.execute(
+                "INSERT OR REPLACE INTO exchange_ballots SELECT id, ?, ?, ? FROM exchange_votes WHERE id = ? AND NOT closed AND ends_at > ?",
+                (user_id, json.dumps(dates), json.dumps(places), vote_id, time.time())).rowcount == 1
 
     def ballots(self, vote_id: int) -> Ballots:
         with self._conn() as conn:
