@@ -140,6 +140,18 @@ def test_the_default_window_closes_ten_minutes_after_completed_at():
     assert ShamelessSettings.vote_duration_seconds == 600.0
 
 
+@pytest.mark.parametrize("closes, expected", [(1_000_180, 1_000_180), (None, 1_000_600)])
+async def test_shameless_decides_when_the_vote_closes(
+    fake_bot, guild, shameless_settings, fake_api, make_client, post_event, game, clock, closes, expected
+):
+    game["votesFermentLe"] = closes and iso(closes)  # absent ou null : ancien Shameless, calcul du bot
+
+    cog, _ = await opened_vote(fake_bot, guild, shameless_settings, fake_api, make_client, post_event, clock)
+
+    assert [deadline for _, deadline, _ in cog.store.pending()] == [expected]
+    assert f"<t:{expected}:R>" in guild.get_channel(VOTE).sent[0]["embed"].description
+
+
 # =========================
 # OUVERTURE DU BULLETIN (game_completed)
 # =========================

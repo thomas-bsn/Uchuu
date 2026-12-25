@@ -2,8 +2,8 @@
 
 À `game_completed`, le bot lit le contexte de la Game (`GET /bot/games/{id}`) et propose le
 bulletin (MVP + DOFD) dans le salon des votes. Chaque bulletin validé part vers
-`PUT /bot/games/{id}/votes` ; une erreur 400/409 de l'API est affichée au votant. Dix minutes
-après `completedAt`, le bot relit `GET /bot/games/{id}/votes` et annonce les gagnants (tous les
+`PUT /bot/games/{id}/votes` ; une erreur 400/409 de l'API est affichée au votant. À `votesFermentLe`
+(sinon dix minutes après `completedAt`), le bot relit `GET /bot/games/{id}/votes` et annonce les gagnants (tous les
 ex æquo). L'API reste la seule source des résultats : le bot ne conserve ni décompte ni gagnant.
 
 Redémarrage : l'échéance et les Joueurs vivent dans SQLite (`GameVoteStore`) ; `cog_load` et
@@ -115,7 +115,10 @@ class ShamelessVotes(commands.Cog):
                 return
             raise  # panne réseau / 5xx / clé : Shameless retente
 
-        deadline = deadline_of(game.get("completedAt"), self.settings.vote_duration_seconds)
+        # Shameless fait foi ; une version plus ancienne ne donne pas `votesFermentLe`
+        deadline = deadline_of(game.get("votesFermentLe"), 0) or deadline_of(
+            game.get("completedAt"), self.settings.vote_duration_seconds
+        )
         players = players_of_context(game)
         if game.get("status") != "completed" or deadline is None:
             logger.warning("shameless: Game %s non terminée, pas de vote MVP/DOFD", game_id)
@@ -126,7 +129,7 @@ class ShamelessVotes(commands.Cog):
 
         key = str(game_id)
         await asyncio.to_thread(self.store.open_window, key, deadline, players)
-        await self._post_bulletin_once(key, game, self._build_view(key, players))
+        await self._post_bulletin_once(key, game, deadline, self._build_view(key, players))
         self._schedule_close(key, deadline)
 
     # =========================
@@ -140,13 +143,14 @@ class ShamelessVotes(commands.Cog):
             on_submit=partial(self._submit_bulletin, game_id, players),
         )
 
-    async def _post_bulletin_once(self, game_id: str, game: dict[str, Any], view: BulletinDeVote) -> None:
+    async def _post_bulletin_once(self, game_id: str, game: dict[str, Any], deadline: float, view: BulletinDeVote) -> None:
         if not await asyncio.to_thread(self.store.claim_bulletin, game_id):
             return
         posted = False
         try:
             posted = await post(
-                self.bot, self.settings.vote_channel_id, "bulletin de vote", embed=bulletin_embed(game), view=view
+                self.bot, self.settings.vote_channel_id, "bulletin de vote",
+                embed=bulletin_embed(game, deadline), view=view,
             )
         finally:
             if not posted:

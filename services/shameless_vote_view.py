@@ -89,7 +89,7 @@ def _game_label(game: dict[str, Any]) -> str:
 # EMBEDS
 # =========================
 
-def bulletin_embed(game: dict[str, Any]) -> discord.Embed:
+def bulletin_embed(game: dict[str, Any], deadline: float | None = None) -> discord.Embed:
     """Bulletin MVP/DOFD : la composition, jamais un décompte."""
     players = players_of_context(game)
     embed = discord.Embed(
@@ -108,7 +108,8 @@ def bulletin_embed(game: dict[str, Any]) -> discord.Embed:
             str(p.get("prenom") or "Joueur inconnu") for p in team if isinstance(p, dict)
         ) or "—"
         embed.add_field(name=label, value=_clip(names, FIELD_VALUE_MAX), inline=True)
-    embed.set_footer(text="Le vote se ferme 10 minutes après la fin de la Game.")
+    if deadline is not None:
+        embed.description += f"\nLe vote se ferme <t:{int(deadline)}:R>."
     return embed
 
 

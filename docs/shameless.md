@@ -14,7 +14,7 @@ Le bot appelle `POST {api}/liaison-bot` avec le code et l'adresse de la page, et
 
 ## Réglages à chaud
 
-Page **Shameless** de `/admin` : serveur, vocaux des équipes, salons et un interrupteur par fonction. Le bot vérifie que chaque salon existe, sur le bon serveur et du bon type. Un réglage enregistré est gardé dans `SHAMELESS_DB_PATH` et passe avant sa variable `SHAMELESS_*`, même après un redémarrage. La durée du vote reste une variable : elle doit suivre celle de Shameless.
+Page **Shameless** de `/admin` : serveur, vocaux des équipes, salons et un interrupteur par fonction. Le bot vérifie que chaque salon existe, sur le bon serveur et du bon type. Un réglage enregistré est gardé dans `SHAMELESS_DB_PATH` et passe avant sa variable `SHAMELESS_*`, même après un redémarrage. La durée du vote se règle dans Shameless.
 
 Une fonction coupée ou sans salon ne fait rien et n'échoue pas : l'event est acquitté et les autres fonctions continuent. Un salon ou un serveur réglé puis supprimé, interdit au bot ou quitté est journalisé et passé de la même façon. Une panne passagère de Discord (`5xx`, réseau, serveur pas encore chargé au démarrage) répond `500` : Shameless retente. Un vote coupé avant sa clôture refuse les bulletins et n'annonce pas ses résultats.
 
@@ -52,7 +52,7 @@ Une fonction coupée ou sans salon ne fait rien et n'échoue pas : l'event est a
 | `SHAMELESS_TEAM1_VOICE_ID`, `SHAMELESS_TEAM2_VOICE_ID` | Salons vocaux Team 1 / Team 2 (moves d'équipe). Il n'y a pas de vocal commun configuré : l'ancienne `SHAMELESS_SHARED_VOICE_ID` n'est plus lue (ignorée si encore présente). |
 | `SHAMELESS_ANNOUNCE_CHANNEL_ID` | Salon texte des annonces et récaps, et du lien spectateur sans salon à lui. |
 | `SHAMELESS_VOTE_CHANNEL_ID` | Salon texte des bulletins de vote MVP/DOFD (#15). |
-| `SHAMELESS_VOTE_DURATION_SECONDS` | Durée du vote après la fin de la Game (défaut 600 = 10 min). |
+| `SHAMELESS_VOTE_DURATION_SECONDS` | Durée du vote après la fin de la Game (défaut 600 = 10 min), seulement si Shameless ne donne pas `votesFermentLe`. |
 | `SHAMELESS_PRONOSTICS_CHANNEL_ID` | Salon texte des bulletins de pronostics (#16). Vide : la fonctionnalité est désactivée (aucun bulletin publié, aucun appel à l'API). |
 | `SHAMELESS_PRONOSTICS_RECONCILE_SECONDS` | Intervalle de re-vérification des résultats de pronostics (MVP/DOFD après clôture des votes, défaut 60). `<= 0` : pas de boucle — les événements et le redémarrage rattrapent. |
 | `SHAMELESS_WEB_URL` | URL publique du site (liens de récap). |
@@ -253,7 +253,7 @@ Cog `cogs.shameless_votes`. À `game_completed`, le bot lit le contexte de la Ga
 - **Bulletin** : un seul choix par titre (`MVP`, `GROSSE MERDE`, le `dofd` de l'API) ; l'un ou l'autre (ou les deux) peut être omis. Chaque validation envoie `PUT /bot/games/{id}/votes` avec `{"votantDiscordId", "mvpPlayerId", "dofdPlayerId"}` (`null` pour un titre omis ; deux `null` retirent le bulletin). Un même votant remplace donc son bulletin autant de fois qu'il veut.
 - **Auto-vote** : le bot refuse de désigner le Joueur auquel le votant est lié, avant tout appel ; l'API le refuserait de toute façon (`400`).
 - **Erreurs API** : `400`/`409` (non éligible, Joueur hors de la Game, auto-vote, votes clos, fenêtre à venir…) sont affichés au votant avec le message de l'API. Panne réseau / `5xx` : le votant est invité à réessayer. La clé ne fuit jamais.
-- **Clôture** : dix minutes après `completedAt` (`SHAMELESS_VOTE_DURATION_SECONDS`), le bot relit `GET /bot/games/{id}/votes` et annonce les gagnants — **tous** les Joueurs à égalité sont reconnus. Avant la clôture, aucun décompte ni gagnant n'est lu ni affiché (l'API les masque de toute façon).
+- **Clôture** : à `votesFermentLe` de `GET /bot/games/{id}`, ou, si Shameless ne le donne pas, dix minutes après `completedAt` (`SHAMELESS_VOTE_DURATION_SECONDS`), le bot relit `GET /bot/games/{id}/votes` et annonce les gagnants — **tous** les Joueurs à égalité sont reconnus. Avant la clôture, aucun décompte ni gagnant n'est lu ni affiché (l'API les masque de toute façon).
 - **Redémarrage** : l'échéance et les Joueurs vivent dans SQLite (`shameless_vote_windows`). Au boot et à chaque `on_ready`, les fenêtres non annoncées sont relues : celles dont l'échéance est passée sont closes immédiatement, les autres reçoivent un nouveau rappel, et la vue persistante est réenregistrée. Le bulletin n'est jamais republié (publication gardée en SQLite). Le bot ne conserve **aucun** résultat : l'API reste la seule source ; le store ne porte qu'un drapeau « annonce faite ».
 - Lecture côté bot pour les tests : `ShamelessApiClient.get_game`, `put_votes`, `get_votes` (`services/shameless_client.py`).
 
