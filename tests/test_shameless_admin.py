@@ -22,6 +22,7 @@ EVERYTHING = {
     "vote_channel_id": "21", "pronostics_channel_id": None, "clips_channel_id": None, "spectator_channel_id": None,
     "links_enabled": True, "announces_enabled": False,
     "votes_enabled": True, "pronostics_enabled": True, "clips_enabled": True,
+    "roles_enabled": True,
 }
 
 

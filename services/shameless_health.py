@@ -10,6 +10,7 @@ import math
 from dataclasses import dataclass
 
 from services.shameless_client import ShamelessApiError, client_from_settings
+from services.shameless_roles import roles_problem
 
 API_TIMEOUT_SECONDS = 5
 PERMISSION_NAMES = {
@@ -77,6 +78,13 @@ def _feature_health(settings, guild, feature: Feature) -> dict:
     }
 
 
+def _roles_health(settings, guild) -> dict:
+    """Seule fonction sans salon : ses droits se lisent sur le serveur."""
+    problem = roles_problem(guild) if guild else "Serveur Discord introuvable."
+    problem = problem if settings.roles_enabled else None  # coupée exprès : rien à signaler
+    return {"key": "roles", "label": "Rôles de cost", "enabled": settings.roles_enabled, "channel": None, "ok": not problem, "problem": problem}
+
+
 async def _api_health(settings) -> dict:
     error = None
     try:
@@ -113,5 +121,5 @@ async def read_health(bot, settings) -> dict:
         },
         "guild": {"id": str(guild.id), "name": guild.name} if guild else None,
         "api": await _api_health(settings),
-        "features": [_feature_health(settings, guild, feature) for feature in FEATURES],
+        "features": [*(_feature_health(settings, guild, feature) for feature in FEATURES), _roles_health(settings, guild)],
     }

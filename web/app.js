@@ -731,6 +731,7 @@ const FEATURES = [
     [["pronostics_channel_id", "Salon", "text"]]],
   ["clips_enabled", "Clips", "Envoie sur Shameless les vidéos postées dans le salon.",
     [["clips_channel_id", "Salon", "text"]]],
+  ["roles_enabled", "Rôles de cost", "Donne à chaque compte lié le rôle de son cost, de « Cost D » à « Cost SS ».", []],
 ];
 
 function fillSelect(select, items, value, empty, lost) {

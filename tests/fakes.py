@@ -38,6 +38,7 @@ class FakeMember:
     name: str = "member"
     voice_channel: "FakeVoiceChannel | None" = None
     moves: list[int | None] = field(default_factory=list)  # ids des salons cibles, dans l'ordre
+    roles: list["FakeRole"] = field(default_factory=list)
 
     @property
     def display_name(self) -> str:
@@ -61,6 +62,32 @@ class FakeMember:
         if channel is not None:
             channel.members.append(self)
         self.moves.append(channel.id if channel is not None else None)
+
+    async def add_roles(self, *roles, reason: str | None = None):
+        self.roles.extend(roles)
+
+    async def remove_roles(self, *roles, reason: str | None = None):
+        for role in roles:
+            self.roles.remove(role)
+
+
+@dataclass(order=True)
+class FakeRole:
+    """Comme discord.Role : se compare par sa place."""
+    position: int
+    id: int
+    name: str = field(compare=False)
+    colour: Any = field(default=None, compare=False)
+    permissions: Any = field(default=None, compare=False)
+
+    __hash__ = object.__hash__
+
+
+@dataclass
+class FakeSelf:
+    """Le bot sur un serveur (`guild.me`)."""
+    top_role: FakeRole
+    guild_permissions: discord.Permissions
 
 
 @dataclass
@@ -238,11 +265,27 @@ class FakeGuild:
     def __post_init__(self):
         self.voice_channels = list(self.voice_channels)
         self.text_channels = list(self.text_channels)
+        # du plus bas au plus haut, comme discord.Guild.roles
+        self.roles = [FakeRole(0, 900, "@everyone"), FakeRole(1, 901, "Potes"), FakeRole(2, 902, "Uchuu"), FakeRole(3, 903, "Admin")]
+        self.me = self.me or FakeSelf(self.roles[2], discord.Permissions(manage_roles=True))
 
     @property
     def members(self) -> list[FakeMember]:
         in_voice = [m for c in self.voice_channels for m in c.members]
         return in_voice + [m for m in self.extra_members if m not in in_voice]
+
+    async def create_role(self, *, name, colour, permissions, reason=None) -> FakeRole:
+        """Tout en bas, comme Discord : les autres montent d'une place."""
+        for role in self.roles[1:]:
+            role.position += 1
+        role = FakeRole(1, max(r.id for r in self.roles) + 1, name, colour, permissions)
+        self.roles.insert(1, role)
+        return role
+
+    async def edit_role_positions(self, positions, *, reason=None):
+        for role, position in positions.items():
+            role.position = position
+        self.roles.sort()
 
     def add_voice_channel(self, channel_id: int, members=(), name: str = "voice") -> FakeVoiceChannel:
         channel = FakeVoiceChannel(channel_id, list(members), position=len(self.voice_channels), name=name, guild=self)
@@ -679,6 +722,7 @@ class FakeShamelessApi:
         self.clip_max_bytes: int | None = None  # `tailleMaxClipOctets` ; None : ancien Shameless
         self.clip_game_id: int | None = None  # Game que l'API rattache (défaut : aucune)
         self.clip_rattachement: str | None = None
+        self.costs: dict[str, str] = {}  # discordId -> tier
         self.status: int | None = None  # force la réponse (erreur API) ; None -> 200/201
         self.transient_failures = 0  # nb de prochains dépôts de clip en panne réseau (503)
         self.detail = "votes already closed"
@@ -778,6 +822,12 @@ class FakeShamelessApi:
             guard(request)
             api.pronostics.setdefault(series_id, {})[payload.pronostiqueurDiscordId] = payload.model_dump()
             return {"seriesId": series_id, **payload.model_dump()}
+
+        @app.get("/bot/costs")
+        async def get_costs(request: Request):
+            record(request)
+            guard(request)
+            return [{"discordId": discord_id, "tier": tier} for discord_id, tier in api.costs.items()]
 
         @app.get("/bot/sante")
         async def sante(request: Request):

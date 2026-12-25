@@ -186,6 +186,11 @@ class ShamelessApiClient:
             return {}
         return body if isinstance(body, dict) else {}
 
+    async def get_costs(self) -> list[dict[str, str]]:
+        """`GET /bot/costs` : le `tier` (D à SS) de chaque `discordId` lié à un Joueur."""
+        response = await self._request("GET", "/bot/costs")
+        return response.json()
+
     async def get_sante(self) -> dict[str, Any]:
         """`GET /bot/sante` : ne lève rien si l'API répond et accepte la clé du bot. Donne aussi
         `tailleMaxClipOctets`, sauf un ancien Shameless."""

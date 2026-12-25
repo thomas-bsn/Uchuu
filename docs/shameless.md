@@ -36,7 +36,7 @@ Une fonction coupée ou sans salon ne fait rien et n'échoue pas : l'event est a
 ```
 
 - `api` vient d'un appel à `GET {api}/bot/sante` (5 s max). Un `404` veut dire que Shameless est trop ancien.
-- `features` : `links`, `announces`, `votes`, `pronostics`, `clips`. Une fonction coupée est `ok`.
+- `features` : `links`, `announces`, `votes`, `pronostics`, `clips`, `roles` (sans salon). Une fonction coupée est `ok`.
 
 ## Tests depuis /admin
 
@@ -278,6 +278,15 @@ Cog `cogs.shameless_clips`. Chaque vidéo publiée dans `SHAMELESS_CLIPS_CHANNEL
 
 Lecture côté bot pour les tests : `ShamelessApiClient.post_clip(...)` (`services/shameless_client.py`) et `services.shameless_clips.video_of` (types et taille).
 
+## Rôles de cost (`GET /bot/costs`)
+
+Cog `cogs.shameless_roles`. Chaque minute, le bot relit le tier de cost de tous les comptes Discord liés et corrige les rôles du serveur `SHAMELESS_GUILD_ID` : `Cost D`, `Cost C`, `Cost B`, `Cost A`, `Cost S`, `Cost SS`.
+
+- **Rôles** : le bot crée ceux qui manquent, sans aucune permission, aux couleurs du site, juste sous son propre rôle. Il les reconnaît à leur nom exact : un rôle renommé est recréé. Couleur, icône et place peuvent être changées à la main, le bot n'y revient pas.
+- **Membres** : un compte lié reçoit le rôle de son tier et perd les autres rôles de cost ; un compte délié les perd tous. Aucun autre rôle n'est touché.
+- **Erreurs** : si Shameless ne répond pas ou refuse, aucun rôle ne bouge. S'il manque un droit au bot, la santé le dit et le bot reprend dès que c'est réglé.
+- Fonction coupée : les rôles déjà donnés restent.
+
 ## Docker
 
 ```sh
@@ -299,6 +308,7 @@ docker compose up -d --build
   - **Server Members Intent** (membres présents en vocal) ;
   - **Message Content Intent** (commandes préfixées des autres cogs, messages du salon des clips).
   L'intent `voice_states` (non privilégié) est indispensable.
+- Rôles de cost : **Manage Roles** sur le serveur, et le rôle du bot placé au-dessus des rôles `Cost …`. Pour que leur couleur se voie, il doit aussi être au-dessus des autres rôles colorés des membres, avant la création des rôles.
 - Permissions serveur : **View Channel** sur **tous** les salons vocaux du serveur à observer (Picker et présences Spectateurs).
 - Salon d'annonce (`SHAMELESS_ANNOUNCE_CHANNEL_ID`) : **Send Messages**, **Embed Links** et **Attach Files** (les affiches) ; pareil pour les votes et les pronostics.
 - Salon des votes (`SHAMELESS_VOTE_CHANNEL_ID`) : **Send Messages** et **Embed Links** (bulletin, puis annonce des résultats).

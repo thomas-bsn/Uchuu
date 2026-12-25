@@ -31,7 +31,7 @@ SECURITY_HEADERS = {
 TIMEOUT_SECONDS = 15
 INVITE_PERMISSIONS = discord.Permissions(
     view_channel=True, send_messages=True, embed_links=True, attach_files=True, add_reactions=True,
-    read_message_history=True, manage_messages=True, mention_everyone=True,
+    read_message_history=True, manage_messages=True, mention_everyone=True, manage_roles=True,
 )
 
 COOKIE = "uchuu_session"
@@ -152,6 +152,7 @@ class ShamelessForm(BaseModel):
     votes_enabled: bool
     pronostics_enabled: bool
     clips_enabled: bool
+    roles_enabled: bool
 
 
 TEXT_NAMES = {

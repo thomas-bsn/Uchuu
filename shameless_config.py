@@ -47,6 +47,7 @@ class ShamelessSettings:
     votes_enabled: bool = True
     pronostics_enabled: bool = True
     clips_enabled: bool = True
+    roles_enabled: bool = True
     # #16 : salon des bulletins de pronostics. Vide -> la fonctionnalité est désactivée.
     pronostics_channel_id: int | None = None
     # Intervalle de re-vérification des résultats de pronostics (DOFD après clôture

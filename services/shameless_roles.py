@@ -1,0 +1,73 @@
+"""Rôles « Cost D » à « Cost SS » : le bot les crée et les aligne sur la liste de Shameless.
+
+Un rôle est reconnu à son nom exact. Seuls ces six rôles sont donnés ou retirés, jamais un autre.
+"""
+from __future__ import annotations
+
+import logging
+
+import discord
+
+logger = logging.getLogger(__name__)
+
+# Du plus bas au plus haut, aux couleurs du site
+COLOURS = {"D": 0x8B8B94, "C": 0xCBD5E1, "B": 0x4C9AFF, "A": 0x3ECF8E, "S": 0xF2C14E, "SS": 0xFF5A4F}
+REASON = "Cost Shameless"
+
+
+def role_name(tier: str) -> str:
+    return f"Cost {tier}"
+
+
+def existing_roles(guild) -> dict[str, discord.Role]:
+    by_name = {role.name: role for role in guild.roles}
+    return {tier: by_name[role_name(tier)] for tier in COLOURS if role_name(tier) in by_name}
+
+
+def roles_problem(guild) -> str | None:
+    """Ce qui empêche le bot de donner les rôles, en clair ; None si tout est bon."""
+    if not guild.me.guild_permissions.manage_roles:
+        return "Permission manquante sur le serveur : Gérer les rôles."
+    above = [role.name for role in existing_roles(guild).values() if role >= guild.me.top_role]
+    if above:
+        return f"Place le rôle du bot au-dessus de : {', '.join(above)}."
+    return None
+
+
+async def _create_missing(guild) -> dict[str, discord.Role]:
+    roles = existing_roles(guild)
+    missing = [tier for tier in COLOURS if tier not in roles]
+    if not missing:
+        return roles
+    for tier in missing:
+        roles[tier] = await guild.create_role(
+            name=role_name(tier), colour=discord.Colour(COLOURS[tier]), permissions=discord.Permissions.none(), reason=REASON
+        )
+    # Discord crée un rôle tout en bas, et la couleur d'un pseudo vient de son rôle le plus haut :
+    # on les monte juste sous le bot, une seule fois, pour respecter un rangement fait à la main ensuite
+    ours = {role.id for role in roles.values()}
+    others = [role for role in guild.roles[1:] if role < guild.me.top_role and role.id not in ours]
+    order = [*others, *(roles[tier] for tier in COLOURS)]
+    await guild.edit_role_positions({role: position for position, role in enumerate(order, 1)}, reason=REASON)
+    return roles
+
+
+async def sync_roles(guild, tiers: dict[int, str]) -> None:
+    """Donne à chaque membre le rôle de son tier et retire les autres rôles de cost.
+
+    `tiers` : compte Discord -> tier. Un compte absent n'est pas lié : il n'a aucun rôle de cost."""
+    if roles_problem(guild):
+        return  # affiché dans la santé ; repris dès que c'est réglé
+    roles = await _create_missing(guild)
+    ours = {role.id for role in roles.values()}
+    for member in guild.members:
+        wanted = roles.get(tiers.get(member.id))
+        held = [role for role in member.roles if role.id in ours]
+        extra = [role for role in held if role != wanted]
+        try:
+            if wanted and wanted not in held:
+                await member.add_roles(wanted, reason=REASON)
+            if extra:
+                await member.remove_roles(*extra, reason=REASON)
+        except discord.HTTPException as error:  # parti entre-temps… : les autres membres continuent
+            logger.warning("shameless: rôle de cost non mis à jour pour %s (Discord %s)", member.id, error.status)

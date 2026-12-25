@@ -1,4 +1,5 @@
 """GET /internal/shameless/health : ce que Shameless lit pour dire si le bot va bien."""
+import discord
 import httpx
 import pytest
 
@@ -44,7 +45,7 @@ async def test_a_healthy_bot(client, guild, shameless_online):
     assert health["guild"] == {"id": str(guild.id), "name": "Zoo"}
     assert health["webhook_signature_ok"] is True
     assert health["api"] == {"ok": True, "error": None}
-    assert [f["key"] for f in health["features"]] == ["links", "announces", "votes", "pronostics", "clips"]
+    assert [f["key"] for f in health["features"]] == ["links", "announces", "votes", "pronostics", "clips", "roles"]
     channel = {"id": str(ANNOUNCE), "name": "annonces"}
     announces = feature(health, "announces")
     assert (announces["enabled"], announces["channel"], announces["ok"], announces["problem"]) == (True, channel, True, None)
@@ -59,6 +60,7 @@ async def test_a_wrong_signature_is_reported(client, guild, shameless_online):
 async def test_missing_permissions_and_channels_are_named(client, guild, shameless_online, shameless_settings):
     guild.get_channel(ANNOUNCE).denied = ("send_messages", "embed_links")
     shameless_settings.vote_channel_id = 4242  # salon supprimé
+    guild.me.guild_permissions = discord.Permissions.none()
 
     health = await read(client)
 
