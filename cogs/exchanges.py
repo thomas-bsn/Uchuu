@@ -92,7 +92,7 @@ NO_DRAW = "🤷 Aucun tirage sur ce serveur."
 
 
 def format_names(names: list[str]) -> str:
-    shown = ", ".join(names[:MAX_LISTED])
+    shown = ", ".join(map(discord.utils.escape_markdown, names[:MAX_LISTED]))
     return shown + (f" … et {len(names) - MAX_LISTED} autres" if len(names) > MAX_LISTED else "")
 
 
@@ -100,7 +100,7 @@ def summary(report: DeliveryReport, retry: str = "") -> str:
     """Bilan d'un envoi : combien l'ont reçu, et qui ne l'a pas reçu."""
     text = f"📬 **{report.sent} MP reçus sur {report.total}.**"
     if report.failed:
-        shown = [f"⚠️ <@{user_id}> ({name}) : {reason.value}" for user_id, name, reason in report.failed[:MAX_LISTED // 2]]
+        shown = [f"⚠️ <@{user_id}> ({discord.utils.escape_markdown(name)}) : {reason.value}" for user_id, name, reason in report.failed[:MAX_LISTED // 2]]
         more = len(report.failed) - len(shown)
         text += "\n" + "\n".join(shown + ([f"… et {more} autres"] if more else [])) + (f"\n{retry}" if retry else "")
     return text
@@ -257,7 +257,7 @@ class ExchangeCog(commands.Cog):
 
     def __init__(self, bot, settings: ShamelessSettings):
         self.bot = bot
-        self.store = ExchangeStore(settings.db_path)
+        self.store = ExchangeStore(settings.db_path, lambda user_id: getattr(bot.get_user(user_id), "name", None))
         self._locks: dict[int, asyncio.Lock] = {}
         self._message_lock = asyncio.Lock()  # une modification du message à la fois : la dernière affiche le bon état
         self._closer: asyncio.Task | None = None
@@ -288,6 +288,23 @@ class ExchangeCog(commands.Cog):
                 await self.close_expired()
             except Exception:  # une itération ratée ne tue pas la boucle
                 logger.exception("%s : fermeture des inscriptions échouée", self.kind.title)
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        """Garde en base le dernier nom d'utilisateur connu, pour ceux qui quitteront tous les serveurs du bot."""
+        if self.kind is not SANTA:  # une seule base pour les deux échanges
+            return
+        for user_id in await asyncio.to_thread(self.store.user_ids):
+            try:
+                user = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
+            except (discord.HTTPException, aiohttp.ClientError, OSError):
+                continue  # compte supprimé ou Discord en panne : l'ancien nom reste
+            await asyncio.to_thread(self.store.rename, user_id, user.name)
+
+    def _pseudos(self, guild_id: int, people: list) -> dict[int, str]:
+        """Le pseudo du moment sur ce serveur, celui que les participants connaissent. Les organisateurs voient les noms d'utilisateur."""
+        guild = self.bot.get_guild(guild_id)
+        return {p.id: member.display_name if guild and (member := guild.get_member(p.id)) else p.name for p in people}
 
     def _fill(self, text: str) -> str:
         return text.format(cmd=self.kind.key, title=self.kind.title, emoji=self.kind.emoji)
@@ -381,7 +398,7 @@ class ExchangeCog(commands.Cog):
                 raise ExchangeError("Ces inscriptions sont déjà fermées.")
             signup = await asyncio.to_thread(self.store.signup, signup.id)
             people = await asyncio.to_thread(self.store.signup_people, signup.id)
-            await self._update(signup, signup_box(self.kind, signup, [p.name for p in people], self.bot.command_prefix))
+            await self._update(signup, signup_box(self.kind, signup, list(self._pseudos(signup.guild_id, people).values()), self.bot.command_prefix))
         logger.info("%s : inscriptions fermées, %s participants", self.kind.title, len(people))
         return people
 
@@ -440,15 +457,16 @@ class ExchangeCog(commands.Cog):
             return self.store.signup_people(exchange.id), None
 
         people, vote = await asyncio.to_thread(read)
-        return info_message(self.kind, exchange, [p.name for p in people], self.bot.command_prefix, vote)
+        return info_message(self.kind, exchange, list(self._pseudos(exchange.guild_id, people).values()), self.bot.command_prefix, vote)
 
     async def send_gifts(self, draw: Draw) -> DeliveryReport:
         """Envoie son nom à chaque participant qui ne l'a pas encore reçu. Ne tire jamais."""
         async def build(person: Person):
             recipient = (await asyncio.to_thread(self.store.pairs, draw.id))[person.id]
-            return await gift_message(self.kind, draw.name, names[recipient])
+            return await gift_message(self.kind, draw.name, pseudos[recipient], names[recipient])
 
-        names = {p.id: p.name for p in await asyncio.to_thread(self.store.people, draw.id)}
+        people = await asyncio.to_thread(self.store.people, draw.id)
+        names, pseudos = {p.id: p.name for p in people}, self._pseudos(draw.guild_id, people)
         return await self._send_all(
             draw.guild_id, "tirage", lambda: [p for p in self.store.people(draw.id) if p.known and not p.sent],
             build, lambda user_id: self.store.mark_sent(draw.id, user_id))
@@ -475,7 +493,8 @@ class ExchangeCog(commands.Cog):
 
     async def send_question(self, draw: Draw, prefix: str) -> DeliveryReport:
         """« À qui as-tu offert ? », à ceux dont le bot ignore le binôme."""
-        message = ask_message(self.kind, draw, await asyncio.to_thread(self.store.people, draw.id), prefix)
+        people = await asyncio.to_thread(self.store.people, draw.id)
+        message = ask_message(self.kind, draw, people, prefix, self._pseudos(draw.guild_id, people))
 
         async def build(_person: Person):
             return message
@@ -508,7 +527,7 @@ class ExchangeCog(commands.Cog):
             return "😄 Ça, c'est toi. Choisis la personne à qui tu as offert."
         if not await asyncio.to_thread(self.store.declare, draw.id, giver_id, recipient_id):
             return "👌 Pas besoin de me le dire, je le sais déjà."
-        return f"✅ C'est noté : tu as offert à **{names[recipient_id]}**. Merci !"
+        return f"✅ C'est noté : tu as offert à **{discord.utils.escape_markdown(names[recipient_id])}**. Merci !"
 
     # =========================
     # ENTRÉES DISCORD
@@ -545,10 +564,11 @@ class ExchangeCog(commands.Cog):
         await interaction.response.defer()
         user, joining = interaction.user, choice == "oui"
         async with self._message_lock:
-            change = (self.store.join, signup.id, user.id, user.display_name) if joining else (self.store.leave, signup.id, user.id)
+            change = (self.store.join, signup.id, user.id, user.name) if joining else (self.store.leave, signup.id, user.id)
             changed = await asyncio.to_thread(*change)
             signup = await asyncio.to_thread(self.store.signup, signup.id)
-            names = [p.name for p in await asyncio.to_thread(self.store.signup_people, signup.id)]
+            people = await asyncio.to_thread(self.store.signup_people, signup.id)
+            names = list(self._pseudos(signup.guild_id, people).values())
             try:
                 await interaction.edit_original_response(**signup_box(self.kind, signup, names, self.bot.command_prefix))
             except discord.HTTPException:  # l'inscription compte quand même : la réponse doit partir
@@ -782,7 +802,7 @@ class ExchangeCog(commands.Cog):
         if not signup.closed:
             raise ExchangeError("Les inscriptions sont encore ouvertes. Ferme-les d'abord.")
         people = await asyncio.to_thread(self.store.signup_people, signup.id)
-        here = [Participant(p.id, member.display_name) for p in people if (member := guild.get_member(p.id))]
+        here = [Participant(p.id, member.name) for p in people if (member := guild.get_member(p.id))]
         return signup, here, len(people) - len(here)
 
     @group.command(
@@ -964,7 +984,7 @@ class ExchangeCog(commands.Cog):
             return summary(await self.send_question(draw, ctx.prefix))
 
         await self._confirm(ctx, f"Envoyer à {len(unknown)} personnes", run, "❓ Voici la question :",
-                            embed=ask_message(self.kind, draw, people, ctx.prefix)["embed"])
+                            embed=ask_message(self.kind, draw, people, ctx.prefix, {})["embed"])
 
     @group.command(name="close", help="Clôture le tirage après l'échange : les organisateurs peuvent alors voir qui avait qui",
                    extras={"examples": ["{cmd} close"], "permission": "Organisateur"})
@@ -998,7 +1018,7 @@ class ExchangeCog(commands.Cog):
             return
         people = await asyncio.to_thread(self.store.people, draw.id)
         pairs = await asyncio.to_thread(self.store.pairs, draw.id)
-        names = {p.id: p.name for p in people}
+        names = {p.id: discord.utils.escape_markdown(p.name) for p in people}
         lines = [f"🎁 **{names[g]}** a offert à **{names.get(r, 'quelqu’un')}**" for g, r in pairs.items()]
         if unknown := [p.name for p in people if not p.known]:
             lines.append(f"❓ Binôme inconnu : {format_names(unknown)}")

@@ -324,4 +324,6 @@ dialog p { margin: 8px 0 24px; }
 @media (max-width: 460px) { #target-form { grid-template-columns: minmax(0, 1fr); } }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after, ::backdrop { animation: none !important; transition: none !important; } }
 
-.card > .pick { display: block; margin: 14px 0; }
+.picks { display: flex; flex-wrap: wrap; gap: 12px; margin: 14px 0; }
+.picks label { flex: 0 1 260px; font-size: 14px; font-weight: 600; }
+.picks select { display: block; margin-top: 6px; font-weight: 400; }

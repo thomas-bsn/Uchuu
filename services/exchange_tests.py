@@ -63,7 +63,7 @@ async def _draw(cog, guild) -> Draw:
 
 
 async def _tirage(cog, guild, form) -> str:
-    return await _dm(cog, guild, form, await gift_message(cog.kind, (await _draw(cog, guild)).name, "Noé"))
+    return await _dm(cog, guild, form, await gift_message(cog.kind, (await _draw(cog, guild)).name, "Noé", "noe"))
 
 
 async def _infos(cog, guild, form) -> str:
@@ -78,7 +78,7 @@ async def _rappel(cog, guild, form) -> str:
 
 async def _question(cog, guild, form) -> str:
     fake = Draw(TEST_DRAW_ID, cog.kind.key, guild.id, (await _draw(cog, guild)).name, None, 0, "open", "", "", "", "", False)
-    return await _dm(cog, guild, form, ask_message(cog.kind, fake, TEST_PEOPLE, cog.bot.command_prefix))
+    return await _dm(cog, guild, form, ask_message(cog.kind, fake, TEST_PEOPLE, cog.bot.command_prefix, {}))
 
 
 async def _annulation(cog, guild, form) -> str:

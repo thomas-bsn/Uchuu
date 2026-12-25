@@ -272,7 +272,7 @@ async def test_an_unknown_test_or_a_visitor_gets_nothing(admin, zoo):  # noqa: F
     zoo.add_member(7)
     zoo.add_member(66, bot=True)
     people = f"/admin/api/guilds/{ZOO}/members"
-    assert (await admin.get(people)).json() == [{"id": "7", "name": "member-7"}]
+    assert (await admin.get(people)).json() == [{"id": "7", "name": "member-7", "note": ""}]
     admin.cookies.clear()
     assert (await run(admin, "vocal")).status_code == 401
     assert (await admin.get(people)).status_code == 401

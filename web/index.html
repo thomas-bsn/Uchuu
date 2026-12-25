@@ -121,7 +121,10 @@
       <form id="exchange-draw" class="card fields"></form>
       <section class="card">
         <h2><svg aria-hidden="true"><use href="#i-clock"/></svg>Historique</h2>
-        <label class="pick">Voir<select id="exchange-view"></select></label>
+        <div class="picks">
+          <label>Voir<select id="exchange-view"></select></label>
+          <label id="exchange-where-label">Serveur<select id="exchange-where"><option value="">Celui-ci</option><option value="all">Tous</option></select></label>
+        </div>
         <div id="exchange-history"></div>
         <details id="exchange-add"><summary></summary><form class="fields"></form></details>
       </section>

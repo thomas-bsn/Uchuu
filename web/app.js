@@ -298,7 +298,7 @@ function keep(node, data, build, owner = "") {
 }
 
 // Liste à cocher, avec une recherche et tout ou rien
-function checklist(label, items, checked = () => false) {
+function checklist(label, items, checked = () => false, bulk = true) {
   const boxes = items.map((item) => {
     const box = el("input", { type: "checkbox", value: item.id, checked: checked(item) });
     return el("label", {}, box, el("span", {}, item.name, item.note ? el("small", { textContent: item.note }) : ""));
@@ -310,7 +310,7 @@ function checklist(label, items, checked = () => false) {
   const all = el("button", { type: "button", className: "btn small", textContent: "Tout" });
   const none = el("button", { type: "button", className: "btn small", textContent: "Aucun" });
   const node = el("fieldset", {}, el("legend", { textContent: label }),
-    el("div", { className: "checks-head" }, ...(items.length > 8 ? [search] : []), all, none, count), list);
+    ...(bulk ? [el("div", { className: "checks-head" }, ...(items.length > 8 ? [search] : []), all, none, count)] : []), list);
   node.values = () => boxes.map(input).filter((box) => box.checked).map((box) => box.value);
   node.set = (ids) => { boxes.forEach((row) => { input(row).checked = ids.includes(input(row).value); }); node.update(); };
   node.update = () => { count.textContent = `${node.values().length} sur ${items.length}`; };
@@ -524,10 +524,10 @@ function exchangeDraw(kind, page, guildId, people) {
   const signed = page.signup?.people.map((p) => p.id) ?? [];
   const gone = signed.filter((id) => !people.some((p) => p.id === id)).length;
   const chosen = checklist("Participants", people, (person) => signed.includes(person.id));
-  const latest = Object.keys(EXCHANGES).map((key) => page.avoidable.find((d) => d.kind === key)?.id); // le dernier de chaque échange
+  const latest = Object.keys(EXCHANGES).map((key) => page.avoidable.find((d) => d.kind === key && d.guild_id === guildId)?.id); // le dernier de chaque échange, ici
   const avoid = checklist("Ne pas refaire les binômes de", page.avoidable.map((d) => ({ id: d.id, name: d.name,
-    note: d.known < d.total ? `${d.known} binômes connus sur ${d.total}` : "" })),
-  (item) => latest.includes(item.id));
+    note: [d.guild_id === guildId ? "" : `serveur ${d.guild}`, d.known < d.total ? `${d.known} binômes connus sur ${d.total}` : ""].filter(Boolean).join(", ") })),
+  (item) => latest.includes(item.id), false);
   const url = el("input", { type: "url", placeholder: "https://discord.com/channels/…", autocomplete: "off" });
   const emoji = el("input", { value: page.emoji, maxLength: 100, autocomplete: "off" });
   const load = el("button", { type: "button", className: "btn", textContent: "Cocher les inscrits" });
@@ -569,10 +569,10 @@ function exchangeDraw(kind, page, guildId, people) {
     el("button", { className: "btn primary", textContent: "Tirer au sort" })];
 }
 
-function pastDraw(draw) {
+function pastDraw(draw, guildId) {
   const date = new Date(draw.created_at * 1000).toLocaleDateString("fr-FR", { dateStyle: "long" });
   const known = draw.people.filter((p) => p.offers).length;
-  const facts = [draw.manual ? "Saisi à la main" : `Tiré le ${date}`, plural(draw.people.length, "participant")];
+  const facts = [draw.manual ? "Saisi à la main" : `Tiré le ${date}`, ...(draw.guild_id === guildId ? [] : [`serveur ${draw.guild}`]), plural(draw.people.length, "participant")];
   if (draw.status === "closed") facts.push(known < draw.people.length ? `${draw.people.length - known} binômes à compléter` : "binômes complets");
   const node = el("details", { className: "past" }, el("summary", {}, el("strong", { textContent: draw.name }),
     el("span", { className: "muted", textContent: `${STATUS[draw.status]}. ${facts.join(", ")}` })));
@@ -676,9 +676,12 @@ async function renderExchange() {
   if (exchangeKind() !== kind || $("exchange-guild").value !== guild.id) return; // page changée pendant la requête
 
   const current = page.draws.find((d) => d.id === page.current);
-  const reachable = current ?? page.draws.find((d) => d.kind === kind && d.status === "closed" && !d.manual);
+  const reachable = current ?? page.draws.find((d) => d.kind === kind && d.guild_id === guild.id && d.status === "closed" && !d.manual);
   const view = historyView[kind] ?? kind;
-  const seen = page.draws.filter((d) => view === "all" || d.kind === view);
+  const elsewhere = page.draws.some((d) => d.guild_id !== guild.id);
+  const everywhere = elsewhere && $("exchange-where").value === "all";
+  $("exchange-where-label").hidden = !elsewhere;
+  const seen = page.draws.filter((d) => (view === "all" || d.kind === view) && (everywhere || d.guild_id === guild.id));
   const past = seen.filter((d) => d.status !== "open");
   const running = seen.filter((d) => d.status === "open").map((d) => d.name);
   const here = `${kind}/${guild.id}`;
@@ -701,12 +704,12 @@ async function renderExchange() {
   if (!$("exchange-draw").hidden) keep($("exchange-draw"), [here, page.next_name, page.avoidable, signup, people.length], () => exchangeDraw(kind, page, guild.id, people), here);
   const opened = [...document.querySelectorAll("#exchange-history details[open]")].map((node) => node.dataset.id);
   $("exchange-view").replaceChildren(...Object.entries({ ...EXCHANGES, all: "Les deux" }).map(([value, textContent]) => el("option", { value, textContent, selected: value === view })));
-  keep($("exchange-history"), [here, view, past, running], () => [...(running.length ? [el("p", { className: "muted", textContent:
+  keep($("exchange-history"), [here, view, everywhere, past, running], () => [...(running.length ? [el("p", { className: "muted", textContent:
     `En cours : ${running.join(" et ")}. Qui a offert à qui sera visible après la clôture.` })] : []), ...(past.length ? past.map((draw) => {
-    const node = pastDraw(draw);
+    const node = pastDraw(draw, guild.id);
     node.open = opened.includes(node.dataset.id);
     return node;
-  }) : [el("p", { className: "empty", textContent: "Les tirages clôturés arriveront ici." })])], `${here}/${view}`);
+  }) : [el("p", { className: "empty", textContent: "Les tirages clôturés arriveront ici." })])], `${here}/${view}/${everywhere}`);
   document.querySelector("#exchange-add summary").textContent = `Ajouter un ancien ${EXCHANGES[kind]}`;
   keep(document.querySelector("#exchange-add form"), [here], () => exchangeAdd(kind, guild.id, people), here);
   keep($("exchange-tests"), [here], () => exchangeTests(kind, guild.id, people, channels));
@@ -962,6 +965,7 @@ function route() {
 const toggle = (input, name, path) => act(input, `${name} ${input.checked ? "activé" : "coupé"}.`, "PUT", path, { enabled: input.checked });
 $("troll-enabled").addEventListener("change", ({ target }) => toggle(target, "Mode troll", "/api/troll"));
 $("exchange-enabled").addEventListener("change", ({ target }) => toggle(target, EXCHANGES[exchangeKind()], `/api/exchanges/${exchangeKind()}`));
+$("exchange-where").addEventListener("change", renderExchange);
 $("exchange-view").addEventListener("change", ({ target }) => {
   historyView[exchangeKind()] = target.value;
   renderExchange();

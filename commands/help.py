@@ -36,7 +36,7 @@ class Help(commands.Cog, description="🛠️ Utilitaires"):
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.command(name='help', aliases=['helps'], help='Affiche les commandes que tu peux utiliser', usage='[commande]')
+    @commands.command(name='help', help='Affiche les commandes que tu peux utiliser', usage='[commande]')
     async def help_command(self, ctx, *args):
         prefix = self.bot.command_prefix
         if not args:

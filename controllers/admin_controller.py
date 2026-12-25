@@ -401,7 +401,7 @@ async def exchange_draw(request: Request, draw_id: int, *, status: str | None = 
     """Le cog et le tirage. `sending` : l'action envoie des MP, donc l'échange doit être activé et libre."""
     bot = request.app.state.bot
     draw = await asyncio.to_thread(exchange_cog(bot, "santa").store.draw, draw_id)
-    if draw is None or bot.get_guild(draw.guild_id) is None:
+    if draw is None or (sending and bot.get_guild(draw.guild_id) is None):
         raise HTTPException(status_code=404, detail="Ce tirage n'existe plus.")
     cog = exchange_cog(bot, draw.kind)
     if status and draw.status != status:
@@ -418,10 +418,12 @@ async def check_can_send(cog, guild_id: int) -> None:
         raise HTTPException(status_code=409, detail="Un envoi est déjà en cours.")
 
 
-def show_draw(store, draw: Draw) -> dict:
+def show_draw(bot, store, draw: Draw) -> dict:
     """Ce que la page sait d'un tirage. `offers` (qui offre à qui) seulement s'il est clôturé."""
     pairs = store.pairs(draw.id) if draw.status == "closed" else None
+    guild = bot.get_guild(draw.guild_id)
     return {
+        "guild_id": str(draw.guild_id), "guild": guild.name if guild else "quitté",
         "id": draw.id, "kind": draw.kind, "name": draw.name, "status": draw.status, "manual": draw.manual, "created_at": draw.created_at,
         "budget": draw.budget, "delivery": draw.delivery, "date": draw.date, "place": draw.place,
         "people": [{
@@ -449,10 +451,11 @@ def show_signup(store, guild, signup: Signup) -> dict:
 @api.get("/exchanges/{kind}/{guild_id}")
 async def get_exchange(request: Request, kind: str, guild_id: int):
     guild = find_guild(request, guild_id)
-    cog = exchange_cog(request.app.state.bot, kind)
+    bot = request.app.state.bot
+    cog = exchange_cog(bot, kind)
 
     def read():
-        draws = [show_draw(cog.store, d) for d in cog.store.draws(guild.id)]
+        draws = [show_draw(bot, cog.store, d) for d in cog.store.draws()]
         latest = cog.store.latest(kind, guild.id)
         signup = cog.store.pending_signup(kind, guild.id)
         return {
@@ -465,9 +468,9 @@ async def get_exchange(request: Request, kind: str, guild_id: int):
             "sending": cog.is_sending(guild.id),
             "report": cog.reports.get(guild.id),
             "current": latest.id if latest and latest.status == "open" else None,
-            "draws": draws,  # des deux échanges : l'historique montre l'un, l'autre ou les deux
+            "draws": draws,  # des deux échanges et de tous les serveurs : l'historique choisit
             # Un ancien Secret Santa peut servir à éviter des binômes au Secret Aid, et l'inverse
-            "avoidable": [{"id": d["id"], "name": d["name"], "kind": d["kind"], "known": sum(p["known"] for p in d["people"]), "total": len(d["people"])}
+            "avoidable": [{"id": d["id"], "guild_id": d["guild_id"], "guild": d["guild"], "name": d["name"], "kind": d["kind"], "known": sum(p["known"] for p in d["people"]), "total": len(d["people"])}
                           for d in draws if d["status"] != "cancelled"],
         }
 
@@ -518,7 +521,7 @@ async def create_draw(request: Request, kind: str, guild_id: int, body: NewDraw)
     members = {m.id: m for m in guild.members if not m.bot}
     if any(user_id not in members for user_id in body.user_ids):
         raise HTTPException(status_code=409, detail="Une personne choisie n'est plus sur le serveur. Recharge la page.")
-    people = [Participant(user_id, members[user_id].display_name) for user_id in dict.fromkeys(body.user_ids)]
+    people = [Participant(user_id, members[user_id].name) for user_id in dict.fromkeys(body.user_ids)]
     if len(people) < 2:
         raise HTTPException(status_code=409, detail="Choisis au moins 2 participants.")
     infos = {"budget": body.budget.strip(), "delivery": body.delivery.strip(), "date": body.date.strip(), "place": body.place.strip()}
@@ -526,8 +529,8 @@ async def create_draw(request: Request, kind: str, guild_id: int, body: NewDraw)
         await asyncio.to_thread(lambda: cog.store.create(kind, guild.id, body.name.strip(), people, {}, manual=True, **infos))
         return
     await check_can_send(cog, guild.id)
-    here = {d.id for d in await asyncio.to_thread(cog.store.draws, guild.id)}
-    if not here.issuperset(body.avoid):
+    known = {d.id for d in await asyncio.to_thread(cog.store.draws)}  # une personne garde son ID d'un serveur à l'autre
+    if not known.issuperset(body.avoid):
         raise HTTPException(status_code=409, detail="Un des tirages à éviter n'existe plus. Recharge la page.")
     draw = await on_exchange(request, cog.create_draw(guild.id, body.name.strip(), people, body.avoid, **infos))
     in_background(request, cog.send_gifts(draw))
@@ -703,8 +706,8 @@ async def get_members(request: Request, guild_id: int):
     guild = find_guild(request, guild_id)
 
     async def read():
-        people = sorted((m for m in guild.members if not m.bot), key=lambda m: m.display_name.lower())
-        return [{"id": str(m.id), "name": m.display_name} for m in people]
+        people = sorted((m for m in guild.members if not m.bot), key=lambda m: m.name.lower())
+        return [{"id": str(m.id), "name": m.name, "note": m.display_name if m.display_name.lower() != m.name else ""} for m in people]
 
     return await on_bot(request, read())
 

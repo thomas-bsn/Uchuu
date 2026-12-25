@@ -284,7 +284,7 @@ async def full_draw(cog, bot, users, **kw):
 
 def received(users):
     """{donneur: nom du destinataire} d'après les MP reçus (lecture dans le test uniquement)."""
-    return {u.id: dm.split("**@")[-1].split("**")[0] for u in users for dm in u.dms if "tu offres un cadeau à" in dm}
+    return {u.id: dm.split("(`@")[-1].split("`)")[0] for u in users for dm in u.dms if "tu offres un cadeau à" in dm}
 
 
 # =========================
@@ -545,7 +545,7 @@ async def test_retry_resends_only_failed_dms_without_new_draw(cog, bot):
     await cog.retry.callback(cog, retry)
 
     assert "1 MP reçus sur 1" in retry.texts_in("dm")[-1]
-    assert users[2].dms and f"**@{secret}**" in users[2].dms[0]  # l'attribution d'origine
+    assert users[2].dms and f"(`@{secret}`)" in users[2].dms[0]  # l'attribution d'origine
     assert all(u.dms == before[u.id] for u in users if u is not users[2])  # personne d'autre re-contacté
     assert waiting(cog) == []
 
@@ -876,6 +876,25 @@ class FakeHelpCtx:
         self.sent.append(text_of(content, embed))
 
 
+async def test_names_follow_discord_and_survive_a_departure(cog, bot, monkeypatch):
+    people = [Participant(i, f"vieux{i}") for i in (1, 2, 3)]
+    draw_id = cog.store.create(SANTA.key, GUILD_ID, "Santa", people, {1: 2, 2: 3, 3: 1})
+    known = {1: SimpleNamespace(name="nouveau1")}
+
+    async def fetch_user(user_id):
+        if user_id == 3:
+            raise http_error(discord.NotFound)
+        return SimpleNamespace(name=f"nouveau{user_id}")
+
+    monkeypatch.setattr(bot, "get_user", known.get)
+    monkeypatch.setattr(bot, "fetch_user", fetch_user)
+    names = lambda: {p.id: p.name for p in cog.store.people(draw_id)}
+    assert names() == {1: "nouveau1", 2: "vieux2", 3: "vieux3"}
+    await cog.on_ready()
+    known.clear()
+    assert names() == {1: "nouveau1", 2: "nouveau2", 3: "vieux3"}  # gardé en base, sauf compte supprimé
+
+
 async def test_help_lists_secret_santa_and_details_it(bot):
     helper = bot.get_cog("Help")
 
@@ -901,6 +920,10 @@ async def test_help_overview_hides_what_the_user_cannot_run(bot):
 
     assert "$$santa" not in stranger.sent[0] and "$$help" in stranger.sent[0]
     assert "$$santa`" in in_dm.sent[0] and "santa-pairs" not in in_dm.sent[0]
+
+
+async def test_only_help_exists_not_helps(bot):
+    assert bot.get_command("help") and bot.get_command("helps") is None
 
 
 async def test_help_detail_of_a_subcommand_and_unknown_command(bot):

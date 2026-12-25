@@ -158,10 +158,10 @@ def _box(kind: Kind, title: str, text: str) -> dict[str, Any]:
     return {"embed": discord.Embed(title=title, description=text, colour=kind.colour)}
 
 
-async def gift_message(kind: Kind, draw_name: str, recipient: str) -> dict[str, Any]:
-    """Le nom est aussi en toutes lettres : l'affiche peut manquer, ou abréger un pseudo décoré."""
+async def gift_message(kind: Kind, draw_name: str, recipient: str, username: str) -> dict[str, Any]:
+    """Le pseudo change, le nom d'utilisateur identifie la personne. Le nom est aussi en toutes lettres : l'affiche peut manquer, ou abréger un pseudo décoré."""
     file = await affiche(kind.poster, recipient, alt=f"Tu offres un cadeau à {recipient}")
-    text = (f"🎁 **{draw_name}** : tu offres un cadeau à **@{discord.utils.escape_markdown(recipient)}**.\n"
+    text = (f"🎁 **{draw_name}** : tu offres un cadeau à **{discord.utils.escape_markdown(recipient)}** (`@{username}`).\n"
             "🤫 Garde le secret jusqu'à l'échange.")
     return {"content": text, **({"file": file} if file else {})}
 
@@ -313,16 +313,16 @@ def thanks_message(kind: Kind) -> dict[str, Any]:
     return {"content": "@everyone", **_box(kind, f"❤️ Merci à tous pour ce {kind.title}", kind.thanks)}
 
 
-def ask_message(kind: Kind, draw: Draw, people: list[Person], prefix: str) -> dict[str, Any]:
+def ask_message(kind: Kind, draw: Draw, people: list[Person], prefix: str, pseudos: dict[int, str]) -> dict[str, Any]:
     """« À qui as-tu offert ? », avec un menu, ou des numéros au-delà de 25 participants."""
     text = f"{draw.name} : ta réponse évite de refaire les mêmes binômes la prochaine fois."
     if len(people) <= MAX_CHOICES:
         view = discord.ui.View(timeout=None).add_item(discord.ui.Select(
             custom_id=f"echange:{draw.id}", placeholder="Choisis un nom",
-            options=[discord.SelectOption(label=p.name[:100], value=str(p.id)) for p in people],
+            options=[discord.SelectOption(label=p.name[:100], description=pseudos.get(p.id), value=str(p.id)) for p in people],
         ))
         return {**_box(kind, f"{kind.emoji} À qui as-tu offert ton cadeau ?", text), "view": view}
-    text += f"\nRéponds ici avec `{prefix}{kind.key} <numéro>` :\n" + "\n".join(f"`{i}` {p.name}" for i, p in enumerate(people, 1))
+    text += f"\nRéponds ici avec `{prefix}{kind.key} <numéro>` :\n" + "\n".join(f"`{i}` {discord.utils.escape_markdown(p.name)}" for i, p in enumerate(people, 1))
     return _box(kind, f"{kind.emoji} À qui as-tu offert ton cadeau ?", text[:4096])
 
 
@@ -372,7 +372,7 @@ async def collect_participants(message, guild, emoji: str) -> tuple[list[Partici
             if member is None or member.bot:
                 skipped_ids.add(user.id)
                 continue
-            seen[user.id] = Participant(user.id, member.display_name)
+            seen[user.id] = Participant(user.id, member.name)
     return sorted(seen.values(), key=lambda p: p.name.casefold()), len(skipped_ids), True
 
 
@@ -457,7 +457,14 @@ _DRAW = "id, kind, guild_id, name, organizer_id, created_at, status, budget, del
 
 
 class ExchangeStore(SqliteStore):
-    """Un seul tirage ouvert par (échange, serveur) : c'est le garde-fou anti-double tirage."""
+    """Un seul tirage ouvert par (échange, serveur) : c'est le garde-fou anti-double tirage.
+
+    L'ID Discord identifie une personne. Son nom d'utilisateur est demandé à `username` à chaque
+    lecture ; celui en base ne sert que si Discord ne la connaît plus."""
+
+    def __init__(self, db_path: str, username: Callable[[int], str | None] = lambda _user_id: None) -> None:
+        self.username = username
+        super().__init__(db_path)
 
     SCHEMA = (
         """
@@ -646,9 +653,18 @@ class ExchangeStore(SqliteStore):
     def draw(self, draw_id: int) -> Draw | None:
         return next(iter(self._draws("id = ?", (draw_id,))), None)
 
-    def draws(self, guild_id: int, kind: str | None = None) -> list[Draw]:
-        """Tous les tirages du serveur, le plus récent d'abord."""
-        found = self._draws("guild_id = ?", (guild_id,))
+    def user_ids(self) -> set[int]:
+        with self._conn() as conn:
+            return {row[0] for row in conn.execute("SELECT user_id FROM exchange_participants UNION SELECT user_id FROM exchange_signup_members")}
+
+    def rename(self, user_id: int, name: str) -> None:
+        with self._conn() as conn:
+            for table in ("exchange_participants", "exchange_signup_members"):
+                conn.execute(f"UPDATE {table} SET name = ? WHERE user_id = ? AND name != ?", (name, user_id, name))
+
+    def draws(self, guild_id: int | None = None, kind: str | None = None) -> list[Draw]:
+        """Tous les tirages, ou ceux d'un serveur, le plus récent d'abord."""
+        found = self._draws("? IS NULL OR guild_id = ?", (guild_id, guild_id))
         return [d for d in found if kind in (None, d.kind)]
 
     def latest(self, kind: str, guild_id: int | None = None) -> Draw | None:
@@ -668,7 +684,7 @@ class ExchangeStore(SqliteStore):
             rows = conn.execute(
                 "SELECT user_id, name, sent_at IS NOT NULL, info_sent_at IS NOT NULL, recipient_id IS NOT NULL, declared"
                 " FROM exchange_participants WHERE draw_id = ? ORDER BY user_id", (draw_id,)).fetchall()
-        return [Person(user_id, name, *map(bool, flags)) for user_id, name, *flags in rows]
+        return [Person(user_id, self.username(user_id) or name, *map(bool, flags)) for user_id, name, *flags in rows]
 
     def pairs(self, draw_id: int) -> dict[int, int]:
         """SECRET, {donneur: destinataire} : pour envoyer, exclure, ou montrer un tirage clôturé. Rien d'autre."""
@@ -739,7 +755,7 @@ class ExchangeStore(SqliteStore):
     def signup_people(self, signup_id: int) -> list[Participant]:
         with self._conn() as conn:
             rows = conn.execute("SELECT user_id, name FROM exchange_signup_members WHERE signup_id = ?", (signup_id,)).fetchall()
-        return sorted((Participant(*row) for row in rows), key=lambda p: p.name.casefold())
+        return sorted((Participant(user_id, self.username(user_id) or name) for user_id, name in rows), key=lambda p: p.name.casefold())
 
     # --- Vote de la révélation ---
 

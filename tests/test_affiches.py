@@ -26,11 +26,11 @@ def test_every_poster_survives_odd_data_and_fits_discord(draw, args, animated):
 
 @pytest.mark.parametrize("kind", [SANTA, AID])
 async def test_the_gift_message_always_names_the_person(kind, monkeypatch):
-    message = await gift_message(kind, "Échange 2027", "Noé*")
+    message = await gift_message(kind, "Échange 2027", "Noé*", "noe_93")
     assert message["file"].filename.endswith(".gif") and message["file"].description == "Tu offres un cadeau à Noé*"
-    assert "**@Noé\\*" in message["content"]
+    assert "**Noé\\*** (`@noe_93`)" in message["content"]
 
-    unreadable = await gift_message(kind, "Échange 2027", "꧁꧂")  # aucun caractère dessinable
+    unreadable = await gift_message(kind, "Échange 2027", "꧁꧂", "noe_93")  # aucun caractère dessinable
     assert "file" not in unreadable and "꧁꧂" in unreadable["content"]
 
 

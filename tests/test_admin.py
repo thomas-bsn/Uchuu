@@ -29,7 +29,10 @@ class Guild:
     voice_channels = text_channels = ()
 
     def __init__(self, guild_id, name):
-        self.id, self.name, self.left = guild_id, name, False
+        self.id, self.name, self.left, self.members = guild_id, name, False, []
+
+    def get_member(self, user_id):
+        return next((m for m in self.members if m.id == user_id), None)
 
     async def leave(self):
         self.left = True
@@ -236,7 +239,7 @@ async def test_guild_page_and_message(admin, bot):
 def inbox(bot, monkeypatch):
     """Quatre membres sur le serveur ; {id: [textes reçus en MP]}."""
     guild = bot.guilds[0]
-    guild.members = [SimpleNamespace(id=i, display_name=f"p{i}", bot=False) for i in (1, 2, 3, 4)] + [SimpleNamespace(id=9, bot=True)]
+    guild.members = [SimpleNamespace(id=i, name=f"p{i}", display_name=f"Pseudo {i}", bot=False) for i in (1, 2, 3, 4)] + [SimpleNamespace(id=9, bot=True)]
     received = {i: [] for i in (1, 2, 3, 4)}
     received["closed"] = set()
 
@@ -317,7 +320,28 @@ async def test_a_draw_from_the_site_is_sent_and_stays_secret_until_closed(santa,
     assert (await santa.on_draw(draw["id"], "/pairs", "PUT", json={"pairs": {}})).status_code == 409
     assert (await santa.on_draw(draw["id"], "/close")).status_code == 204
     offers = {p["id"]: p["offers"] for p in (await santa.page())["draws"][0]["people"]}
-    assert all(f"**@p{offers[str(i)]}**" in inbox[i][0] for i in (1, 2, 3, 4))
+    assert all(f"**Pseudo {offers[str(i)]}** (`@p{offers[str(i)]}`)" in inbox[i][0] for i in (1, 2, 3, 4))
+
+
+async def test_history_follows_people_from_one_server_to_another(santa, inbox, bot):
+    """Mêmes personnes sur un autre serveur : l'historique se voit et s'évite, noms à jour, binômes ouverts cachés."""
+    here, there = bot.guilds[0], Guild(2**60 + 2, "Autre")
+    there.members = here.members
+    bot._connection._guilds[there.id] = there
+    store = santa.cog.store
+    people = [Participant(i, f"ancien {i}") for i in (1, 2, 3)]
+    old = store.create("santa", there.id, "Ailleurs", people, {1: 2, 2: 3, 3: 1}, manual=True)
+    store.create("santa", there.id, "En cours ailleurs", people, {1: 2, 2: 3, 3: 1})
+    page = await santa.page()
+    assert page["current"] is None  # le tirage ouvert de l'autre serveur ne bloque pas celui-ci
+    running, past = sorted(page["draws"], key=lambda d: d["status"] == "closed")
+    assert past["guild"] == "Autre" and past["guild_id"] == str(there.id)
+    assert "offers" not in str(running)
+    assert (await santa.draw(user_ids=["1", "2", "3"], avoid=[old])).status_code == 202
+    (mine,) = store.draws(here.id)
+    assert store.pairs(mine.id) == {1: 3, 2: 1, 3: 2}  # le seul autre cycle possible
+    del bot._connection._guilds[there.id]  # le bot a quitté l'autre serveur : son historique reste
+    assert next(d for d in (await santa.page())["draws"] if d["id"] == old)["guild"] == "quitté"
 
 
 async def test_a_new_cycle_can_avoid_old_pairs_even_from_the_other_exchange(santa, aid):
@@ -422,7 +446,7 @@ async def test_exchange_tests_show_the_real_messages_and_save_nothing(admin, bot
     for name in ("tirage", "infos", "rappel", "question", "annulation"):
         assert (await run(name, user_id="1")).status_code == 200
     assert len(dms) == 5 and all("TEST" in content for content, _, _ in dms)
-    assert "**@Noé**" in dms[0][0] and "Budget" in dms[1][1].description
+    assert "**Noé** (`@noe`)" in dms[0][0] and "Budget" in dms[1][1].description
 
     # le menu de test répond une seule fois, et n'écrit rien
     async def reply(text, ephemeral):
