@@ -83,7 +83,7 @@ def _channel(guild, form: EssaiForm, feature_key: str):
     return channel
 
 
-def _member(guild, form: EssaiForm):
+def test_member(guild, form: EssaiForm):
     member = guild.get_member(form.user_id) if form.user_id else None
     if member is None or member.bot:
         raise EssaiError(f"Choisis une personne de {guild.name}.")
@@ -104,9 +104,9 @@ class _FinishButton(discord.ui.Button):
         self.view.stop()
 
 
-def _marked(message: dict) -> dict:
+def marked(message: dict, note: str = NOTHING_SAVED) -> dict:
     text = message.get("content")
-    return {**message, "content": f"-# {NOTHING_SAVED}" + (f"\n{text}" if text else "")}
+    return {**message, "content": f"-# {note}" + (f"\n{text}" if text else "")}
 
 
 def _replacing(message: dict) -> dict:
@@ -140,12 +140,12 @@ async def _run_vote(bot, settings, form: EssaiForm) -> str:
         results = {"gameId": 1, "dofd": _tally(ballots, names)}
         champions = dict(zip(names, PICKS[0] + PICKS[1]))
         elected = [{**p, "champion": champions[p["playerId"]]} for p in players]
-        await interaction.edit_original_response(**_replacing(_marked(await results_message(results, elected, 1))))
+        await interaction.edit_original_response(**_replacing(marked(await results_message(results, elected, 1))))
 
     view = BulletinDeVote(game_id=test_id, players=players, on_submit=submit)
     view.timeout = VIEW_SECONDS
     view.add_item(_FinishButton("Clore maintenant", test_id, close))
-    await channel.send(**_marked(await bulletin_message(GAME, view)))
+    await channel.send(**marked(await bulletin_message(GAME, view)))
     return f"Bulletin posté dans #{channel.name}. Vote dans Discord, puis clique sur « Clore maintenant »."
 
 
@@ -175,12 +175,12 @@ async def _run_pronostics(bot, settings, form: EssaiForm) -> str:
     async def finish(interaction) -> None:
         await interaction.response.defer()
         result = {"gameNumber": 1, "pronostics": list(guesses.values())}
-        await interaction.edit_original_response(**_replacing(_marked(await pronostics_results(list(TITLES), result, winner="A"))))
+        await interaction.edit_original_response(**_replacing(marked(await pronostics_results(list(TITLES), result, winner="A"))))
 
     view = PronosticsView(composition, on_submit=submit, key=test_id)
     view.timeout = VIEW_SECONDS
     view.add_item(_FinishButton("Voir les bonnes réponses", test_id, finish))
-    await channel.send(**_marked(await pronostics_message(composition, view)))
+    await channel.send(**marked(await pronostics_message(composition, view)))
     return f"Bulletin posté dans #{channel.name}. Pronostique, puis clique sur « Voir les bonnes réponses »."
 
 
@@ -192,7 +192,7 @@ async def _run_annonce(bot, settings, form: EssaiForm) -> str:
     channel = _channel(_guild(bot, form), form, "announces")
     for message in (announcement_message(SNAPSHOT), recap_message(SNAPSHOT),
                     series_won_message({**SNAPSHOT, "game_number": 3, "series_score": {"A": 2, "B": 1}})):
-        await channel.send(**_marked(await message))
+        await channel.send(**marked(await message))
     return f"Annonce, récap et Série gagnée postés dans #{channel.name}."
 
 
@@ -207,15 +207,15 @@ async def _run_capitaine(bot, settings, form: EssaiForm) -> str:
     guild = _guild(bot, form)
     if form.mode != "envoyer":
         return f"Simulation. {CAPTAIN_FAILURES[form.mode]}"
-    member = _member(guild, form)
-    if failure := await send_dm(bot, member.id, _marked(await captain_message("A", LINK))):
+    member = test_member(guild, form)
+    if failure := await send_dm(bot, member.id, marked(await captain_message("A", LINK))):
         raise EssaiError(CAPTAIN_FAILURES[failure])
     return f"MP envoyé à {member.display_name}."
 
 
 async def _run_spectateur(bot, settings, form: EssaiForm) -> str:
     channel = _channel(_guild(bot, form), form, "links")
-    await channel.send(**_marked(await spectator_message(LINK)))
+    await channel.send(**marked(await spectator_message(LINK)))
     return f"Lien posté dans #{channel.name}."
 
 

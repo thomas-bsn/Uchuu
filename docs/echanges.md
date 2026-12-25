@@ -10,6 +10,8 @@ Deux échanges de cadeaux identiques, chacun avec sa commande (`$$santa`, `$$aid
 - **Nouveau tirage** : participants cochés à la main ou d'après les réactions d'un message, et anciens tirages dont aucun binôme ne doit revenir (un Secret Santa peut servir pour un Secret Aid). S'il n'existe aucun tirage possible, rien n'est enregistré ni envoyé.
 - **Historique** : binômes des tirages clôturés, à compléter ou corriger. « Ajouter un ancien tirage » en saisit un entier ; seuls ceux-là se suppriment.
 
+- **Tests** : chaque message envoyé pour de vrai à une personne ou dans un salon, avec de faux noms et la mention « TEST », et un tirage à blanc. Rien n'est enregistré ; ils marchent même échange désactivé.
+
 ## Commandes
 
 `$$santa` depuis le serveur envoie en MP un panneau à boutons, valable 30 minutes. Chaque bouton existe aussi en sous-commande (`$$help santa`). Les réponses qui ne doivent pas être publiques partent en MP à celui qui lance la commande. `$$santa draw` évite les binômes du dernier tirage clôturé.

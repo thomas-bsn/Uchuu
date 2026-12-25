@@ -397,3 +397,59 @@ async def test_a_disabled_exchange_or_an_absent_member_sends_nothing(admin, bot,
     assert (await admin.get(f"/admin/api/exchanges/autre/{santa.guild}")).status_code == 404
     assert (await santa.on_draw(12345, "/close")).status_code == 404
     assert not any(inbox[i] for i in (1, 2, 3, 4))
+
+
+async def test_exchange_tests_show_the_real_messages_and_save_nothing(admin, bot, inbox):
+    aid = Exchange(admin, bot, "aid")  # désactivé : on teste avant d'activer
+    guild = bot.guilds[0]
+    clicks, dms = [], []
+
+    async def send(content=None, embed=None, view=None):
+        if 1 in inbox["closed"]:
+            raise discord.Forbidden(SimpleNamespace(status=403, reason="x"), "MP fermés")
+        dms.append((content, embed, view))
+
+    member = SimpleNamespace(id=1, display_name="p1", bot=False, send=send)
+    guild.get_member = lambda user_id: member if user_id == 1 else None
+    posted = []
+
+    async def post(content=None, embed=None, allowed_mentions=None):
+        posted.append((content, allowed_mentions))
+
+    guild.text_channels = [SimpleNamespace(id=20, name="essais", send=post)]
+    run = lambda name, **body: admin.post(f"{aid.url}/tests/{name}", json=body)  # noqa: E731
+
+    for name in ("tirage", "infos", "rappel", "question", "annulation"):
+        assert (await run(name, user_id="1")).status_code == 200
+    assert len(dms) == 5 and all("TEST" in content for content, _, _ in dms)
+    assert "**@Noé**" in dms[0][0] and "Budget" in dms[1][1].description
+
+    # le menu de test répond une seule fois, et n'écrit rien
+    async def reply(text, ephemeral):
+        clicks.append(text)
+
+    (select,) = dms[3][2].children
+    click = SimpleNamespace(user=member, data={"custom_id": select.custom_id, "values": ["4"]}, response=SimpleNamespace(send_message=reply))
+    for name in ("SecretSanta", "SecretAid"):
+        await bot.get_cog(name).on_interaction(click)
+    assert len(clicks) == 1 and "Hugo" in clicks[0] and "TEST" in clicks[0]
+
+    assert (await run("merci", channel_id="20")).status_code == 200
+    assert "@everyone" in posted[0][0] and posted[0][1].everyone is False
+    assert "faux participants" in (await run("blanc")).json()["text"]
+    assert aid.cog.store.draws(guild.id) == []
+
+    for name, body, status in (("tirage", {}, 400), ("merci", {"channel_id": "99"}, 400), ("autre", {}, 404)):
+        assert (await run(name, **body)).status_code == status
+    inbox["closed"].add(1)
+    assert "MP fermés" in (await run("tirage", user_id="1")).json()["detail"]
+
+
+async def test_the_dry_run_never_names_a_pair(santa, inbox):
+    await santa.draw()
+    before = santa.cog.store.pairs((await santa.page())["current"])
+
+    text = (await santa.admin.post(f"{santa.url}/tests/blanc", json={})).json()["text"]
+
+    assert "4 participants" in text and not any(f"p{i}" in text for i in (1, 2, 3, 4))
+    assert santa.cog.store.pairs((await santa.page())["current"]) == before

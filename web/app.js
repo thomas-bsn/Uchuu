@@ -534,6 +534,25 @@ function exchangeAdd(kind, guildId, people) {
     el("button", { className: "btn primary", textContent: "Ajouter" })];
 }
 
+const EXCHANGE_TESTS = [
+  ["tirage", "Tirage", "Le MP avec l'affiche. La personne à qui offrir est inventée.", "Envoyer", "person"],
+  ["infos", "Infos du cadeau", "Budget, livraison et date du tirage en cours, ou les textes de départ.", "Envoyer", "person"],
+  ["rappel", "Rappel", "L'échange approche, pense à ton cadeau.", "Envoyer", "person"],
+  ["question", "« À qui as-tu offert ? »", "Le menu répond, mais ne note rien.", "Envoyer", "person"],
+  ["annulation", "Annulation", "Ce que reçoivent les participants d'un tirage annulé.", "Envoyer", "person"],
+  ["merci", "Remerciement", "Dans un salon. @everyone est écrit, mais personne n'est notifié.", "Poster", "channel"],
+  ["blanc", "Tirage à blanc", "Vérifie qu'on peut retirer les mêmes personnes sans refaire un binôme. Aucun MP.", "Vérifier", null],
+];
+
+function exchangeTests(kind, guildId, people, channels) {
+  const fields = { person: [PERSON], channel: [TEXT_CHANNEL] };
+  const forms = EXCHANGE_TESTS.map(([name, title, text, button, needs]) => testForm([name, title, text, button, fields[needs] ?? []],
+    `/api/exchanges/${kind}/${guildId}/tests`, () => guildId));
+  const root = el("ul", {}, ...forms);
+  fillTestSelects(root, { people, text: channels.map((c) => ({ id: c.id, name: `#${c.name}` })) });
+  return forms;
+}
+
 const guildMembers = {}; // une seule lecture par serveur : la liste bouge peu
 async function renderExchange() {
   clearTimeout(exchangeTimer);
@@ -548,14 +567,14 @@ async function renderExchange() {
   $("exchange-guild").firstChild.remove();
   $("exchange-guild-label").hidden = state.guilds.length < 2;
 
-  let page, people;
+  let page, people, channels;
   try {
-    [page, people] = await Promise.all([call("GET", `/api/exchanges/${kind}/${guild.id}`),
-      guildMembers[guild.id] ?? call("GET", `/api/guilds/${guild.id}/members`)]);
+    [page, [people, { channels }]] = await Promise.all([call("GET", `/api/exchanges/${kind}/${guild.id}`),
+      guildMembers[guild.id] ?? Promise.all([call("GET", `/api/guilds/${guild.id}/members`), call("GET", `/api/guilds/${guild.id}`)])]);
   } catch (error) {
     return notify(error.message, true);
   }
-  guildMembers[guild.id] = people;
+  guildMembers[guild.id] = [people, { channels }];
   if (exchangeKind() !== kind || $("exchange-guild").value !== guild.id) return; // page changée pendant la requête
 
   const current = page.draws.find((d) => d.id === page.current);
@@ -579,6 +598,7 @@ async function renderExchange() {
     return node;
   }) : [el("p", { className: "empty", textContent: "Les tirages clôturés arriveront ici." })]), here);
   keep(document.querySelector("#exchange-add form"), [here], () => exchangeAdd(kind, guild.id, people), here);
+  keep($("exchange-tests"), [here], () => exchangeTests(kind, guild.id, people, channels));
   if (page.sending) exchangeTimer = setTimeout(renderExchange, 2000);
 }
 const infoKey = (draw) => ["name", ...INFOS.map(([name]) => name)].map((name) => draw[name]);
@@ -664,7 +684,7 @@ const CASES = [
   { id: "dm_ferme", name: "MP fermés (simulés)" },
 ];
 
-function testForm([name, title, text, button, fields]) {
+function testForm([name, title, text, button, fields], url = "/api/shameless/tests", guildId = () => $("test-guild").value) {
   const result = el("p", { className: "result", role: "status" });
   const selects = fields.map(([field, label, list, empty]) => {
     const select = el("select", { name: field, required: empty === "Choisir…" });
@@ -681,12 +701,12 @@ function testForm([name, title, text, button, fields]) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const body = Object.fromEntries([...new FormData(form)].filter(([, value]) => value));
-    if ($("test-guild").value) body.guild_id = $("test-guild").value;
+    if (guildId()) body.guild_id = guildId();
     event.submitter.disabled = true;
     result.className = "result";
     result.textContent = "En cours…";
     try {
-      result.textContent = (await call("POST", `/api/shameless/tests/${name}`, body)).text;
+      result.textContent = (await call("POST", `${url}/${name}`, body)).text;
       result.className = "result good";
     } catch (error) {
       result.textContent = error.message;
@@ -703,7 +723,11 @@ async function fillTests(guilds) {
   const lists = { text: named(guild?.text, "#"), people: [] };
   if (guild) lists.people = await call("GET", `/api/guilds/${guild.id}/members`);
   if ($("test-guild").value !== (guild?.id ?? "")) return; // serveur changé pendant la requête
-  document.querySelectorAll("#tests select").forEach((select) => {
+  fillTestSelects($("tests"), lists);
+}
+
+function fillTestSelects(root, lists) {
+  root.querySelectorAll("select").forEach((select) => {
     const items = lists[select.dataset.list];
     // Le choix en cours reste, s'il existe encore
     if (items) fillSelect(select, items, items.some((i) => i.id === select.value) ? select.value : "", select.dataset.empty);
@@ -716,7 +740,7 @@ function renderTests({ guilds, settings }) {
   if (list.dataset.key === key) return;
   const chosen = list.dataset.key ? $("test-guild").value : settings.guild_id;
   list.dataset.key = key;
-  if (!list.children.length) list.append(...TESTS.map(testForm));
+  if (!list.children.length) list.append(...TESTS.map((test) => testForm(test)));
   fillSelect($("test-guild"), guilds, guilds.some((g) => g.id === chosen) ? chosen : "", "Choisir…");
   const fill = () => fillTests(guilds).catch((error) => notify(error.message, true));
   $("test-guild").onchange = () => {

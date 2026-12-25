@@ -87,6 +87,11 @@ class Person(Participant):
     declared: bool  # binôme saisi après coup, donc corrigeable
 
 
+# La question envoyée depuis les tests de /admin : aucun tirage n'a ce numéro en base
+TEST_DRAW_ID = 0
+TEST_PEOPLE = [Person(i, name, False, False, False, False) for i, name in enumerate(("Ada", "Basile", "Chloé", "Hugo", "Noé"), 1)]
+
+
 # =========================
 # MESSAGES
 # =========================

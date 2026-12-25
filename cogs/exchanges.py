@@ -26,6 +26,8 @@ from services.exchanges import (
     AID,
     MIN_PARTICIPANTS,
     SANTA,
+    TEST_DRAW_ID,
+    TEST_PEOPLE,
     DeliveryReport,
     Draw,
     ExchangeError,
@@ -343,6 +345,11 @@ class ExchangeCog(commands.Cog):
         data = interaction.data or {}
         prefix, _, draw_id = str(data.get("custom_id")).partition(":")
         if prefix != "echange" or not draw_id.isdecimal():
+            return
+        if int(draw_id) == TEST_DRAW_ID:
+            if self.kind is SANTA:  # les deux cogs entendent le clic, un seul répond
+                name = next(p.name for p in TEST_PEOPLE if str(p.id) == data["values"][0])
+                await interaction.response.send_message(f"✅ C'est noté : tu as offert à **{name}**. Merci !\n-# TEST : rien n'est enregistré.", ephemeral=True)
             return
         draw = await asyncio.to_thread(self.store.draw, int(draw_id))
         if draw is None or draw.kind != self.kind.key:

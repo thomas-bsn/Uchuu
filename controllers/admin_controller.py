@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from controllers.shameless_controller import require_bot_ready, run_on_bot_loop
+from services.exchange_tests import TESTS as EXCHANGE_TESTS
 from services.exchanges import KINDS, Draw, ExchangeError, Participant, check_pairs, info_message, read_signups
 from services.shameless_health import read_health
 from services.shameless_liaison import NEW_CODE, LiaisonError, exchange_code
@@ -627,15 +628,27 @@ async def get_members(request: Request, guild_id: int):
 async def run_shameless_test(request: Request, name: str, body: EssaiForm):
     if name not in TESTS:
         raise HTTPException(status_code=404, detail="Test inconnu.")
+    return await run_test(request, f"Shameless : test « {name} »", TESTS[name](request.app.state.bot, request.app.state.settings.shameless, body))
+
+
+@api.post("/exchanges/{kind}/{guild_id}/tests/{name}")
+async def run_exchange_test(request: Request, kind: str, guild_id: int, name: str, body: EssaiForm):
+    guild, cog = find_guild(request, guild_id), exchange_cog(request.app.state.bot, kind)
+    if name not in EXCHANGE_TESTS:
+        raise HTTPException(status_code=404, detail="Test inconnu.")
+    return await run_test(request, f"{cog.kind.title} : test « {name} »", EXCHANGE_TESTS[name](cog, guild, body))
+
+
+async def run_test(request: Request, label: str, coro) -> dict:
     try:
-        text = await on_bot(request, TESTS[name](request.app.state.bot, request.app.state.settings.shameless, body))
+        text = await on_bot(request, coro)
     except EssaiError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except (discord.NotFound, discord.Forbidden):
         raise HTTPException(status_code=400, detail="Discord refuse : salon supprimé, ou permission manquante.")
     except (discord.HTTPException, aiohttp.ClientError, OSError):
         raise HTTPException(status_code=502, detail="Discord ne répond pas bien, réessaie dans un instant.")
-    logger.info("Shameless : test « %s » lancé depuis le site", name)
+    logger.info("%s lancé depuis le site", label)
     return {"text": text}
 
 
