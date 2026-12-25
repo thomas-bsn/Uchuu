@@ -1,4 +1,4 @@
-"""SQLite des votes MVP/DOFD (#15) : fenêtre par Game, bulletin publié, résultats annoncés.
+"""SQLite des votes GROSSE MERDE (#15) : fenêtre par Game, bulletin publié, résultats annoncés.
 
 Même fichier que la dédup webhook (`sqlite_store.connect`) ; tables propres à ce module.
 Une Game n'a qu'une fenêtre : `deadline` = `completedAt` + durée (10 min par défaut),

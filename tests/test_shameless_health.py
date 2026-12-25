@@ -111,3 +111,11 @@ async def test_an_api_refusing_the_key_or_unreachable_is_explained_without_secre
     assert not any(api["ok"] for api in (refused, unreachable, unlinked))
     assert "refuse" in refused["error"] and "injoignable" in unreachable["error"] and "lié" in unlinked["error"]
     assert "cle-tres-secrete" not in str((refused, unreachable, unlinked))
+
+
+async def test_a_shameless_without_the_health_route_must_be_updated(client, guild, shameless_online):
+    shameless_online.status = 404
+
+    api = (await read(client))["api"]
+
+    assert api["ok"] is False and "mets-le à jour" in api["error"]

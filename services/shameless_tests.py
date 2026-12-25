@@ -108,9 +108,9 @@ def _marked(embed: discord.Embed) -> discord.Embed:
     return embed.set_footer(text=NOTHING_SAVED)
 
 
-def _tally(ballots: dict[int, dict[str, int | None]], title: str, names: dict[int, str]) -> dict:
+def _tally(ballots: dict[int, int | None], names: dict[int, str]) -> dict:
     """`ResultatDuTitre` de l'API : décompte trié et tous les ex æquo."""
-    rows = Counter(b[title] for b in ballots.values() if b[title] is not None).most_common()
+    rows = Counter(choice for choice in ballots.values() if choice is not None).most_common()
     return {
         "gagnants": [player_id for player_id, votes in rows if votes == rows[0][1]],
         "decompte": [{"playerId": player_id, "prenom": names[player_id], "voix": votes} for player_id, votes in rows],
@@ -122,14 +122,14 @@ async def _run_vote(bot, settings, form: EssaiForm) -> str:
     test_id = f"test-{secrets.token_hex(6)}"
     players = players_of_context(GAME)
     names = {p["playerId"]: p["prenom"] for p in players}
-    ballots: dict[int, dict[str, int | None]] = {}
+    ballots: dict[int, int | None] = {}
 
-    async def submit(interaction, mvp: int | None, dofd: int | None) -> None:
-        ballots[interaction.user.id] = {"mvp": mvp, "dofd": dofd}
+    async def submit(interaction, dofd: int | None) -> None:
+        ballots[interaction.user.id] = dofd
         await interaction.response.send_message(f"✅ Ton bulletin est compté. {NOTHING_SAVED}", ephemeral=True)
 
     async def close(interaction) -> None:
-        results = {"gameId": 1, "mvp": _tally(ballots, "mvp", names), "dofd": _tally(ballots, "dofd", names)}
+        results = {"gameId": 1, "dofd": _tally(ballots, names)}
         await interaction.response.edit_message(embed=_marked(results_embed(results)), view=None)
 
     view = BulletinDeVote(game_id=test_id, players=players, on_submit=submit)
@@ -142,25 +142,24 @@ async def _run_vote(bot, settings, form: EssaiForm) -> str:
 async def _run_pronostics(bot, settings, form: EssaiForm) -> str:
     channel = _channel(_guild(bot, form), form, "pronostics")
     test_id = f"test-{secrets.token_hex(6)}"
-    mvp, dofd = PLAYERS[0][2], PLAYERS[1][4]
-    composition = composition_of(GAME, test_id)
+    dofd = PLAYERS[1][4]
+    composition = composition_of(GAME, 1)
     names = {p.player_id: p.prenom for p in composition.players}
 
-    def judged(name: str, team: str | None, mvp_id: int | None, dofd_id: int | None) -> dict:
+    def judged(name: str, team: str | None, dofd_id: int | None) -> dict:
         """`PronosticEvalue` de l'API."""
         return {
             "pronostiqueurNom": name,
             "equipeGagnante": {"equipe": team, "correct": team == "A"},
-            "mvp": {"prenom": names.get(mvp_id), "correct": mvp_id == mvp["playerId"]},
             "dofd": {"prenom": names.get(dofd_id), "correct": dofd_id == dofd["playerId"]},
         }
 
     # un faux spectateur a tout juste : les bonnes réponses s'affichent même si personne d'autre n'a trouvé
-    guesses = {0: judged("Camille (faux spectateur)", "A", mvp["playerId"], dofd["playerId"])}
+    guesses = {0: judged("Camille (faux spectateur)", "A", dofd["playerId"])}
 
     async def submit(interaction, _composition, choice) -> None:
         user = interaction.user
-        guesses[user.id] = judged(user.display_name, choice.equipe_gagnante, choice.mvp_player_id, choice.dofd_player_id)
+        guesses[user.id] = judged(user.display_name, choice.equipe_gagnante, choice.dofd_player_id)
         await interaction.response.send_message(f"Pronostic compté. {NOTHING_SAVED}", ephemeral=True)
 
     async def finish(interaction) -> None:
@@ -168,7 +167,7 @@ async def _run_pronostics(bot, settings, form: EssaiForm) -> str:
         embeds = [_marked(result_embed(title, result, winner="A")) for title in TITLES]
         await interaction.response.edit_message(embeds=embeds, view=None)
 
-    view = PronosticsView(composition, on_submit=submit)
+    view = PronosticsView(composition, on_submit=submit, key=test_id)
     view.timeout = VIEW_SECONDS
     view.add_item(_FinishButton("Voir les bonnes réponses", test_id, finish))
     await channel.send(embed=_marked(pronostics_embed(composition)), view=view)

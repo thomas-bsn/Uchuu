@@ -78,13 +78,13 @@ async def test_a_vote_test_counts_the_ballots_and_shows_the_result(admin, bot, z
     assert (await run(admin, "vote", channel_id="20")).status_code == 200
 
     embed = channel.sent[0]["embed"]
-    assert embed.title.startswith("TEST") and "MVP & GROSSE MERDE" in embed.title
-    mvp, dofd, submit, close = sent_view(bot, channel)
+    assert embed.title.startswith("TEST") and "GROSSE MERDE" in embed.title and "MVP" not in lines(embed)
+    dofd, submit, close = sent_view(bot, channel)
     options = channel.sent[0]["view"].children[0].options
     assert len(options) == 10
 
     for user in (7, 8):
-        await click(bot, mvp, options[0].value, user=user)
+        await click(bot, dofd, options[0].value, user=user)
         ballot = await click(bot, submit, user=user)
         assert "TEST" in ballot.content and ballot.replies[0]["ephemeral"]
     closed = await click(bot, close)
@@ -92,20 +92,19 @@ async def test_a_vote_test_counts_the_ballots_and_shows_the_result(admin, bot, z
     result = closed.replies[0]
     assert result["view"] is None and result["embed"].title.startswith("TEST")
     assert f"**{options[0].label}**\n{options[0].label} : 2" in lines(result["embed"])
-    assert "Aucun vote" in lines(result["embed"])
 
 
 async def test_a_pronostics_test_shows_the_right_answers(admin, bot, zoo):  # noqa: F811
     channel = zoo.get_channel(20)
     await run(admin, "pronostics", channel_id="20")
     assert channel.sent[0]["embed"].title.startswith("TEST")
-    winner, _mvp, _dofd, close = sent_view(bot, channel)
+    winner, _dofd, close = sent_view(bot, channel)
 
     assert "TEST" in (await click(bot, winner, "A", user=7)).content
     await click(bot, winner, "B", user=8)
     embeds = (await click(bot, close)).replies[0]["embeds"]
 
-    assert [e.title.startswith("TEST") for e in embeds] == [True] * 3
+    assert [e.title.startswith("TEST") for e in embeds] == [True] * 2
     assert "Team A" in lines(embeds[0]) and "member" in lines(embeds[0])
 
 

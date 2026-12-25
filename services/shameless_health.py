@@ -35,7 +35,7 @@ FEATURES = (
     Feature("moves", "Déplacements vocaux", ("team1_voice_id", "team2_voice_id"), ("view_channel", "connect", "move_members")),
     Feature("links", "Liens de draft", ("spectator_channel_id",), ("view_channel", "send_messages")),
     Feature("announces", "Annonces et récaps", ("announce_channel_id",), POST),
-    Feature("votes", "Votes MVP / GROSSE MERDE", ("vote_channel_id",), POST),
+    Feature("votes", "Votes GROSSE MERDE", ("vote_channel_id",), POST),
     Feature("pronostics", "Pronostics", ("pronostics_channel_id",), POST),
     Feature("clips", "Clips", ("clips_channel_id",), ("view_channel", "read_message_history", "send_messages")),
 )
@@ -94,6 +94,8 @@ async def _api_health(settings) -> dict:
             error = "Shameless est injoignable."
         elif failure.status == 401:
             error = "Shameless refuse la clé du bot : refais la liaison."
+        elif failure.status == 404:
+            error = "Shameless est trop ancien pour ce bot : mets-le à jour."
         else:
             error = f"Shameless a répondu {failure.status}."
     finally:

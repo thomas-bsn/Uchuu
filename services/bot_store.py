@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from pathlib import Path
 
 from services.sqlite_store import SqliteStore
+
+logger = logging.getLogger(__name__)
 
 # Targets d'origine, importées une seule fois ; ensuite seule la base compte.
 TARGETS_FILE = Path(__file__).resolve().parent.parent / "include" / "target.txt"
@@ -72,15 +75,28 @@ class BotStore(SqliteStore):
         """Champs de `ShamelessSettings` choisis depuis /admin ; un champ absent garde sa variable SHAMELESS_*."""
         with self._conn() as conn:
             rows = conn.execute("SELECT key, value FROM bot_settings WHERE key LIKE 'shameless.%'").fetchall()
-        return {key.removeprefix("shameless."): json.loads(value) for key, value in rows}
+        values = {}
+        for key, value in rows:
+            try:
+                values[key.removeprefix("shameless.")] = json.loads(value)
+            except ValueError:
+                text = f"réglage « {key} » illisible, ignoré : la variable d'environnement le remplace"
+                logger.warning(text)
+                self.add_log(time.time(), "WARNING", text)  # lu au démarrage, avant que le journal écoute les logs
+        return values
 
-    def set_shameless(self, values: dict) -> None:
+    def set_shameless(self, values: dict, *, forget: bool = False) -> None:
+        """`forget` : efface aussi ce qui vient de l'ancien Shameless (events, votes, messages, présences)."""
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")  # tout ou rien : une clé sans les deux autres couperait la liaison
             conn.executemany(
                 "INSERT INTO bot_settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 [(f"shameless.{name}", json.dumps(value)) for name, value in values.items()],
             )
+            if forget:
+                tables = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'shameless_*'")
+                for (table,) in tables.fetchall():
+                    conn.execute(f"DELETE FROM {table}")
             conn.execute("COMMIT")
 
     def add_log(self, at: float, level: str, text: str) -> None:

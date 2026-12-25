@@ -1,4 +1,4 @@
-"""#15 votes MVP/DOFD depuis Discord.
+"""#15 votes GROSSE MERDE depuis Discord.
 
 Piloté depuis la frontière FastAPI du bot (webhook signé) avec de faux salons Discord et la
 fausse API Shameless : aucun appel Discord ni réseau réel.
@@ -15,7 +15,6 @@ from services.shameless_client import ShamelessApiClient, ShamelessApiError
 from services.shameless_vote_view import (
     BulletinDeVote,
     dofd_custom_id,
-    mvp_custom_id,
     submit_custom_id,
 )
 from shameless_config import ShamelessSettings
@@ -90,15 +89,15 @@ async def test_the_game_context_is_read_from_the_bot_route(fake_api, game):
     assert context["teamA"][0]["playerId"] == game["teamA"][0]["playerId"]
 
 
-async def test_a_bulletin_is_sent_with_an_explicit_null_for_an_omitted_title(fake_api, game):
+async def test_a_bulletin_is_sent_without_the_retired_title(fake_api, game):
     client = api_client(fake_api)
 
-    await client.put_votes(1, "101", mvp_player_id=13, dofd_player_id=None)
+    await client.put_votes(1, "101", dofd_player_id=13)
     await client.aclose()
 
     call = fake_api.calls[0]
     assert (call.method, call.path) == ("PUT", "/bot/games/1/votes")
-    assert call.payload == {"votantDiscordId": "101", "mvpPlayerId": 13, "dofdPlayerId": None}
+    assert call.payload == {"votantDiscordId": "101", "dofdPlayerId": 13}
     assert call.authorization == f"Bearer {fake_api.api_key}"
 
 
@@ -120,7 +119,7 @@ async def test_a_refused_bulletin_exposes_the_api_reason_and_stays_permanent(fak
     client = api_client(fake_api)
 
     with pytest.raises(ShamelessApiError) as error:
-        await client.put_votes(1, "101", mvp_player_id=13, dofd_player_id=None)
+        await client.put_votes(1, "101", dofd_player_id=13)
     await client.aclose()
 
     assert error.value.is_permanent
@@ -171,12 +170,13 @@ async def test_a_completed_game_proposes_the_bulletin_without_reading_any_result
     sent = guild.get_channel(VOTE).sent
     assert len(sent) == 1  # ni annonce ni second bulletin
     text = embed_text(sent[0]["embed"])
-    assert "MVP" in text and "GROSSE MERDE" in text
+    assert "GROSSE MERDE" in text and "MVP" not in text
+    assert len(view.children) == 2  # un menu et le bouton
     for player in VOTE_PLAYERS:
         assert player["prenom"] in text  # les dix Joueurs proposés, aucun décompte
     assert isinstance(view, BulletinDeVote)
     assert view.game_id == "1"
-    assert [option.value for option in component(view, mvp_custom_id(1)).options] == [
+    assert [option.value for option in component(view, dofd_custom_id(1)).options] == [
         str(p["playerId"]) for p in VOTE_PLAYERS
     ]
     # l'API n'a livré que le contexte : aucun résultat lu avant la clôture
@@ -225,48 +225,47 @@ async def test_a_game_without_a_numeric_id_is_processed_without_any_call(
 # ÉLIGIBILITÉ, CHOIX ET ERREURS API
 # =========================
 
-async def test_a_linked_player_votes_for_one_title_and_may_omit_the_other(
+async def test_a_linked_player_votes(
     fake_bot, guild, shameless_settings, fake_api, make_client, post_event, game, clock
 ):
     _, view = await opened_vote(fake_bot, guild, shameless_settings, fake_api, make_client, post_event, clock)
     voter = interaction(101)  # Joueur A1 (playerId 11)
 
-    await choose(view, mvp_custom_id(1), voter, ["13"])  # A3
+    await choose(view, dofd_custom_id(1), voter, ["13"])  # A3
     await press(view, submit_custom_id(1), voter)
 
-    assert fake_api.votes[1]["101"] == {"mvpPlayerId": 13, "dofdPlayerId": None}
+    assert fake_api.votes[1]["101"] == {"dofdPlayerId": 13}
     assert "enregistré" in voter.response.messages[-1]["content"]
     put = next(c for c in fake_api.calls if c.path == "/bot/games/1/votes")
     assert put.method == "PUT"
-    assert put.payload == {"votantDiscordId": "101", "mvpPlayerId": 13, "dofdPlayerId": None}
+    assert put.payload == {"votantDiscordId": "101", "dofdPlayerId": 13}
 
 
-async def test_a_spectator_reported_by_ticket_14_can_vote_for_both_titles(
+async def test_a_spectator_reported_by_ticket_14_can_vote(
     fake_bot, guild, shameless_settings, fake_api, make_client, post_event, game, clock
 ):
     fake_api.spectateurs[1] = ["501"]  # transmis à la clôture par #14
     _, view = await opened_vote(fake_bot, guild, shameless_settings, fake_api, make_client, post_event, clock)
     voter = interaction(501)
 
-    await choose(view, mvp_custom_id(1), voter, ["12"])
     await choose(view, dofd_custom_id(1), voter, ["22"])
     await press(view, submit_custom_id(1), voter)
 
-    assert fake_api.votes[1]["501"] == {"mvpPlayerId": 12, "dofdPlayerId": 22}
+    assert fake_api.votes[1]["501"] == {"dofdPlayerId": 22}
 
 
 async def test_a_second_choice_on_a_title_replaces_the_first(
     fake_bot, guild, shameless_settings, fake_api, make_client, post_event, game, clock
 ):
-    # un Select par titre, max une valeur : le votant ne peut pas désigner deux Joueurs
+    # un seul Select, max une valeur : le votant ne peut pas désigner deux Joueurs
     _, view = await opened_vote(fake_bot, guild, shameless_settings, fake_api, make_client, post_event, clock)
     voter = interaction(101)
 
-    await choose(view, mvp_custom_id(1), voter, ["13"])
-    await choose(view, mvp_custom_id(1), voter, ["14"])
+    await choose(view, dofd_custom_id(1), voter, ["13"])
+    await choose(view, dofd_custom_id(1), voter, ["14"])
     await press(view, submit_custom_id(1), voter)
 
-    assert fake_api.votes[1]["101"] == {"mvpPlayerId": 14, "dofdPlayerId": None}
+    assert fake_api.votes[1]["101"] == {"dofdPlayerId": 14}
 
 
 async def test_voting_for_oneself_is_refused_before_calling_the_api(
@@ -275,7 +274,7 @@ async def test_voting_for_oneself_is_refused_before_calling_the_api(
     _, view = await opened_vote(fake_bot, guild, shameless_settings, fake_api, make_client, post_event, clock)
     voter = interaction(101)  # A1 = playerId 11
 
-    await choose(view, mvp_custom_id(1), voter, ["11"])
+    await choose(view, dofd_custom_id(1), voter, ["11"])
     await press(view, submit_custom_id(1), voter)
 
     assert "toi-même" in voter.response.messages[-1]["content"]
@@ -289,7 +288,7 @@ async def test_a_non_eligible_voter_is_shown_the_api_refusal(
     _, view = await opened_vote(fake_bot, guild, shameless_settings, fake_api, make_client, post_event, clock)
     voter = interaction(999)  # ni Joueur lié ni Spectateur
 
-    await choose(view, mvp_custom_id(1), voter, ["12"])
+    await choose(view, dofd_custom_id(1), voter, ["12"])
     await press(view, submit_custom_id(1), voter)
 
     assert "Seuls les dix Joueurs" in voter.response.messages[-1]["content"]
@@ -303,7 +302,7 @@ async def test_a_closed_window_is_shown_to_the_voter(
     _, view = await opened_vote(fake_bot, guild, shameless_settings, fake_api, make_client, post_event, clock)
     voter = interaction(101)
 
-    await choose(view, mvp_custom_id(1), voter, ["13"])
+    await choose(view, dofd_custom_id(1), voter, ["13"])
     await press(view, submit_custom_id(1), voter)
 
     assert "clos" in voter.response.messages[-1]["content"]
@@ -317,7 +316,7 @@ async def test_a_transient_api_failure_invites_the_voter_to_retry_instead_of_a_r
     fake_api.status = 503  # panne réseau/5xx : un retry peut réparer
     voter = interaction(101)
 
-    await choose(view, mvp_custom_id(1), voter, ["13"])
+    await choose(view, dofd_custom_id(1), voter, ["13"])
     await press(view, submit_custom_id(1), voter)
 
     message = voter.response.messages[-1]["content"]
@@ -330,12 +329,9 @@ async def test_a_transient_api_failure_invites_the_voter_to_retry_instead_of_a_r
 # CLÔTURE ET ANNONCE
 # =========================
 
-async def cast(view, discord_id: int, *, mvp: int | None = None, dofd: int | None = None):
+async def cast(view, discord_id: int, *, dofd: int):
     voter = interaction(discord_id)
-    if mvp is not None:
-        await choose(view, mvp_custom_id(1), voter, [str(mvp)])
-    if dofd is not None:
-        await choose(view, dofd_custom_id(1), voter, [str(dofd)])
+    await choose(view, dofd_custom_id(1), voter, [str(dofd)])
     await press(view, submit_custom_id(1), voter)
     return voter
 
@@ -344,8 +340,8 @@ async def test_all_tied_winners_are_announced_after_the_window(
     fake_bot, guild, shameless_settings, fake_api, make_client, post_event, game, clock
 ):
     cog, view = await opened_vote(fake_bot, guild, shameless_settings, fake_api, make_client, post_event, clock)
-    await cast(view, 101, mvp=13)  # A3
-    await cast(view, 102, mvp=14)  # A4 : égalité
+    await cast(view, 101, dofd=13)  # A3
+    await cast(view, 102, dofd=14)  # A4 : égalité
     fake_api.vote_status[1] = "clos"
 
     clock.now += 601  # dix minutes plus tard
@@ -363,7 +359,7 @@ async def test_nothing_is_revealed_while_the_api_does_not_say_closed(
 ):
     fake_api.vote_status[1] = "ouverts"
     cog, view = await opened_vote(fake_bot, guild, shameless_settings, fake_api, make_client, post_event, clock)
-    await cast(view, 101, mvp=13)
+    await cast(view, 101, dofd=13)
 
     clock.now += 601
     await cog.on_ready()
@@ -419,3 +415,15 @@ async def test_a_reconnected_bot_closes_a_due_window_without_reposting_the_bulle
     await cog.on_ready()
 
     assert len(guild.get_channel(VOTE).sent) == 2  # pas de bulletin republié
+
+
+async def test_a_retired_mvp_menu_on_an_old_message_answers_without_calling_the_api(fake_bot, shameless_settings, fake_api):
+    cog = await load_votes(fake_bot, shameless_settings, api=api_client(fake_api))
+
+    for custom_id, answered in (("vote:mvp:1", 1), ("pronostics:5:1:mvp", 1), ("vote:dofd:1", 0), (None, 0)):
+        click = interaction(101)
+        click.data = {"custom_id": custom_id} if custom_id else None  # None : commande, pas un clic
+        await cog.on_interaction(click)
+        assert len(click.replies) == answered
+
+    assert fake_api.calls == []

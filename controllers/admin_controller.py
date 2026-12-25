@@ -3,6 +3,7 @@ import asyncio
 import hmac
 import logging
 import math
+import sqlite3
 import time
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from controllers.shameless_controller import require_bot_ready, run_on_bot_loop
 from services.shameless_health import read_health
-from services.shameless_liaison import LiaisonError, exchange_code
+from services.shameless_liaison import NEW_CODE, LiaisonError, exchange_code
 from services.shameless_tests import TESTS, EssaiError, EssaiForm
 
 logger = logging.getLogger(__name__)
@@ -392,7 +393,11 @@ async def link_shameless(request: Request, body: Liaison):
         values = await exchange_code(body.code, body.bot_url)
     except LiaisonError as error:
         raise HTTPException(status_code=400, detail=str(error))
-    await on_bot(request, request.app.state.bot.set_shameless(values))
+    try:
+        await on_bot(request, request.app.state.bot.set_shameless(values))
+    except (sqlite3.Error, HTTPException):  # le code a servi : le recoller ne marcherait pas
+        logger.exception("Shameless : liaison reçue mais pas enregistrée")
+        raise HTTPException(status_code=500, detail=f"La liaison n'a pas pu être enregistrée. {NEW_CODE}")
     request.app.state.bot.shameless_last_call = None  # l'appel noté utilisait les anciennes clés
     logger.info("Shameless : bot lié depuis le site")
 

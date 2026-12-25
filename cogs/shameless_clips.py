@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from functools import partial
 from typing import Any
 
 from discord.ext import commands
@@ -16,6 +17,7 @@ from discord.ext import commands
 from services.shameless_channels import GONE
 from services.shameless_client import ShamelessApiClient, ShamelessApiError, client_from_settings
 from services.shameless_clips import ClipRefused, published_at_iso, video_of
+from services.shameless_health import API_TIMEOUT_SECONDS
 from shameless_config import ShamelessSettings
 
 logger = logging.getLogger(__name__)
@@ -67,7 +69,7 @@ class ShamelessClips(commands.Cog):
     async def on_message(self, message):
         """Chaque vidéo publiée dans le salon des clips part vers l'API."""
         if self._test_running(message):
-            await self._reply(message, "\n".join(self._verdict(a) for a in message.attachments))
+            await self._reply(message, "\n".join([await self._verdict(a) for a in message.attachments]))
             return
         if not self.settings.clips_enabled or self.settings.clips_channel_id is None:
             return  # coupé ou sans salon : dépôt des clips désactivé
@@ -88,24 +90,39 @@ class ShamelessClips(commands.Cog):
             return False
         return self._tests.pop(getattr(message.channel, "id", None), 0) > time.monotonic()
 
-    def _video(self, attachment):
-        return video_of(
+    async def _video(self, attachment):
+        """La vidéo si elle est déposable, selon la plus petite des limites du bot et de Shameless."""
+        check = partial(
+            video_of,
             filename=getattr(attachment, "filename", None),
             content_type=getattr(attachment, "content_type", None),
             size=attachment.size,
-            max_bytes=self.settings.clips_max_bytes,
         )
+        video = check(max_bytes=self.settings.clips_max_bytes)
+        limit = await self._shameless_limit()
+        if limit is not None and limit < self.settings.clips_max_bytes:
+            video = check(max_bytes=limit)
+        return video
 
-    def _verdict(self, attachment) -> str:
+    async def _shameless_limit(self) -> int | None:
+        """`tailleMaxClipOctets` ; None si Shameless est trop ancien ou ne répond pas : le dépôt tranchera."""
         try:
-            self._video(attachment)
+            async with asyncio.timeout(API_TIMEOUT_SECONDS):
+                limit = (await self._api_client().get_sante()).get("tailleMaxClipOctets")
+        except (ShamelessApiError, TimeoutError):
+            return None
+        return limit if type(limit) is int and limit > 0 else None
+
+    async def _verdict(self, attachment) -> str:
+        try:
+            await self._video(attachment)
         except ClipRefused as refusal:
             return f"TEST · Vidéo refusée. {refusal}"
         return "TEST · Cette vidéo serait acceptée. Elle n'est pas envoyée à Shameless."
 
     async def _deposit(self, message, attachment) -> None:
         try:
-            video = self._video(attachment)
+            video = await self._video(attachment)
         except ClipRefused as refusal:
             # refus local (type, taille, vidéo vide) : rien à télécharger ni à transmettre
             await self._reply(message, str(refusal))

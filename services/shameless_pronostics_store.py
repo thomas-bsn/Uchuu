@@ -6,9 +6,9 @@ Même fichier que la dédup webhook (`sqlite_store.connect`) ; tables propres à
   l'event avec un autre `event_id` ou après redémarrage ;
 - verrous : la Game qui vient d'être lancée (`game_started`) verrouille les pronostics de
   son numéro. Le verrou est l'état local, en plus du refus 409 de l'API ;
-- résultats déjà annoncés par (Game, titre) : vainqueur, MVP et DOFD sortent séparément,
+- résultats déjà annoncés par (Game, titre) : vainqueur et DOFD sortent séparément,
   chacun une seule fois ;
-- Games en attente : celles dont un titre n'est pas encore connu (MVP/DOFD après clôture
+- Games en attente : celles dont un titre n'est pas encore connu (DOFD après clôture
   des votes) -> re-vérifiées par la boucle de réconciliation.
 """
 from __future__ import annotations
@@ -18,9 +18,8 @@ import time
 from services.sqlite_store import SqliteStore
 
 TITLE_EQUIPE = "equipeGagnante"
-TITLE_MVP = "mvp"
 TITLE_DOFD = "dofd"
-TITLES = (TITLE_EQUIPE, TITLE_MVP, TITLE_DOFD)
+TITLES = (TITLE_EQUIPE, TITLE_DOFD)
 
 
 class PronosticsStore(SqliteStore):
@@ -102,7 +101,7 @@ class PronosticsStore(SqliteStore):
         return row is not None
 
     def claim_result(self, game_id: int, title: str) -> bool:
-        """Réserve l'annonce d'un titre (vainqueur / MVP / DOFD) : une seule fois par Game."""
+        """Réserve l'annonce d'un titre (vainqueur / DOFD) : une seule fois par Game."""
         with self._conn() as conn:
             cur = conn.execute(
                 "INSERT OR IGNORE INTO shameless_pronostics_announcements (game_id, title, announced_at)"
@@ -128,6 +127,10 @@ class PronosticsStore(SqliteStore):
     def clear_pending(self, game_id: int) -> None:
         with self._conn() as conn:
             conn.execute("DELETE FROM shameless_pronostics_pending WHERE game_id = ?", (game_id,))
+
+    def forget_pending(self) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM shameless_pronostics_pending")
 
     def pending(self) -> list[tuple[int, int | None, int | None]]:
         with self._conn() as conn:

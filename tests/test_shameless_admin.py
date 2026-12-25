@@ -1,12 +1,14 @@
 """Page Shameless de /admin : liaison par code et réglages, appliqués à chaud et conservés."""
 import base64
 import json
+import sqlite3
 
 import httpx
 import pytest
 
 from bot_settings import BotSettings
 from main import MyBot
+from services.bot_store import BotStore
 from tests.conftest import TEST_ENV
 from tests.fakes import FakeGuild
 from tests.test_admin import admin, bot, web_settings  # noqa: F401 (fixtures)
@@ -90,7 +92,9 @@ async def test_secrets_never_reach_the_browser(admin, bot, shameless):  # noqa: 
 
 
 @pytest.mark.parametrize("api", [
-    "http://shameless.example/api", "http://8.8.8.8/api", "http://169.254.169.254/api", "ftp://localhost/api",
+    "http://shameless.example/api", "http://8.8.8.8/api", "http://169.254.169.254/api",
+    "http://2852039166/api", "http://0xa9fea9fe/api", "http://[fe80::1]/api", "http://[::ffff:169.254.169.254]/api",
+    "http://１６９。２５４。１６９。２５４/api", "http://0.0.0.0/api", "http://224.0.0.1/api", "http://exemple.local.fr/api", "ftp://localhost/api",
     "https://user:pw@shameless.example/api", "https://shameless.example/api?x=1", "https:///api", "https://x:port/api", 7,
 ])
 async def test_an_unsafe_address_is_never_called(admin, shameless, api):  # noqa: F811
@@ -98,7 +102,10 @@ async def test_an_unsafe_address_is_never_called(admin, shameless, api):  # noqa
     assert shameless.requests == []
 
 
-@pytest.mark.parametrize("api", ["http://localhost:5000/api", "http://127.0.0.1/api", "http://192.168.1.4:80/api", "http://[::1]/api"])
+@pytest.mark.parametrize("api", [
+    "http://localhost:5000/api", "http://127.0.0.1/api", "http://192.168.1.4:80/api", "http://[::1]/api", "http://[fd00::4]/api",
+    "http://shameless-api:8080/api", "http://nas.local/api", "http://app.localhost/api",
+])
 async def test_http_is_accepted_on_a_private_network(admin, shameless, api):  # noqa: F811
     assert (await link(admin, code(api))).status_code == 204
 
@@ -167,3 +174,43 @@ async def test_the_page_needs_a_login(bot, admin):  # noqa: F811
     assert (await admin.get("/admin/api/shameless")).status_code == 401
     assert (await admin.put("/admin/api/shameless", json=EVERYTHING)).status_code == 401
     assert (await link(admin, code())).status_code == 401
+
+
+@pytest.mark.parametrize("failure, new_code", [
+    (httpx.ReadTimeout("x"), True), (httpx.RemoteProtocolError("x"), True), (httpx.ConnectError("x"), False),
+])
+async def test_a_lost_answer_asks_for_a_new_code(admin, monkeypatch, failure, new_code):  # noqa: F811
+    async def handle(_transport, _request):
+        raise failure
+
+    monkeypatch.setattr("httpx.AsyncHTTPTransport.handle_async_request", handle)
+
+    detail = (await link(admin, code())).json()["detail"]
+
+    assert ("Crée un nouveau code dans Shameless" in detail) == new_code
+    assert ("Réessaie" in detail) != new_code
+
+
+async def test_a_link_that_cannot_be_saved_asks_for_a_new_code(admin, bot, shameless, monkeypatch):  # noqa: F811
+    def full(*_args, **_kwargs):
+        raise sqlite3.OperationalError("disk full")
+
+    monkeypatch.setattr(bot.store, "set_shameless", full)
+
+    response = await link(admin, code())
+
+    assert response.status_code == 500 and "Crée un nouveau code dans Shameless" in response.json()["detail"]
+    assert bot.settings.shameless.bot_api_key == TEST_ENV["SHAMELESS_BOT_API_KEY"]
+
+
+async def test_an_unreadable_setting_is_ignored_and_reported(shameless_db_path):
+    store = BotStore(str(shameless_db_path))
+    store.set_shameless({"vote_channel_id": 21, "announce_channel_id": 20})
+    with sqlite3.connect(shameless_db_path) as conn:
+        conn.execute("UPDATE bot_settings SET value = '{cassé' WHERE key = 'shameless.vote_channel_id'")
+
+    settings = await restarted_settings(shameless_db_path)
+
+    assert settings.announce_channel_id == 20
+    assert settings.vote_channel_id == int(TEST_ENV["SHAMELESS_VOTE_CHANNEL_ID"])
+    assert "vote_channel_id" in store.journal()[0]["text"] and store.journal()[0]["level"] == "WARNING"

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import secrets
 import sys
 import threading
 import time
@@ -51,7 +52,11 @@ class MyBot(commands.Bot):
                 setattr(shameless, name, value)
 
     async def set_shameless(self, values: dict) -> None:
-        await asyncio.to_thread(self.store.set_shameless, values)
+        current = (self.settings.shameless.api_url or "").rstrip("/").lower()
+        moved = values.get("api_url", current).lower() != current
+        if moved:  # autre Shameless, mêmes numéros de Game : l'ancien ne doit pas passer pour un doublon
+            values = {**values, "link_id": secrets.token_hex(4)}
+        await asyncio.to_thread(self.store.set_shameless, values, forget=moved)
         self._apply_shameless(self.settings.shameless, values)
 
     async def set_prefix(self, prefix: str) -> None:

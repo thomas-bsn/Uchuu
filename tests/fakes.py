@@ -329,7 +329,7 @@ GUILD_ID = 1000
 SHARED, TEAM1, TEAM2, OTHER_VOICE = 2000, 2001, 2002, 2999  # SHARED : vocal quelconque, non configuré
 OTHER_GUILD_ID, FOREIGN_VOICE = 4000, 4001
 ANNOUNCE = 3000
-VOTE = 3001  # salon des bulletins MVP/DOFD (#15)
+VOTE = 3001  # salon des bulletins de vote (#15)
 PRONOSTICS = 3002  # salon des bulletins de pronostics (#16)
 
 
@@ -429,7 +429,7 @@ async def load_links(bot, settings, api=None):
 
 
 async def load_votes(bot, settings, api=None, clock=None):
-    """Cog des votes MVP/DOFD (#15), chargé comme au boot (enregistre son handler)."""
+    """Cog des votes (#15), chargé comme au boot (enregistre son handler)."""
     from cogs.shameless_votes import ShamelessVotes
 
     cog = ShamelessVotes(bot, settings, api=api, clock=clock or time.time)
@@ -538,11 +538,12 @@ class PutSpectateurs(BaseModel):
 class PronostiquerRequest(BaseModel):
     """`PronostiquerRequest` du contrat OpenAPI (tag Bot). Tous les champs sont requis."""
 
+    model_config = {"extra": "forbid"}  # `mvpPlayerId` n'existe plus (ADR 0023)
+
     pronostiqueurDiscordId: str
     pronostiqueurNom: str | None
     gameNumber: int
     equipeGagnante: str | None
-    mvpPlayerId: int | None
     dofdPlayerId: int | None
 
 
@@ -575,13 +576,12 @@ def joueur_pronostique(prenom: str, player_id: int, correct: bool | None) -> dic
 
 
 def pronostic_evalue(discord_id: str, nom: str | None = None, *, equipe: str | None = None,
-                     equipe_correct: bool | None = None, mvp=None, dofd=None) -> dict[str, Any]:
+                     equipe_correct: bool | None = None, dofd=None) -> dict[str, Any]:
     """`PronosticEvalue` du contrat : chaque `correct` arrive séparément (null tant qu'inconnu)."""
     return {
         "pronostiqueurDiscordId": discord_id,
         "pronostiqueurNom": nom,
         "equipeGagnante": None if equipe is None else {"equipe": equipe, "correct": equipe_correct},
-        "mvp": mvp,
         "dofd": dofd,
     }
 
@@ -589,7 +589,7 @@ def pronostic_evalue(discord_id: str, nom: str | None = None, *, equipe: str | N
 def game_pronostics(game_id: int = 1, game_number: int = 1, *, vainqueur_connu: bool = True,
                     votes_clos: bool = False, pronostics=()) -> dict[str, Any]:
     """`PronosticsDeLaGame` du contrat : vainqueur connu à la clôture de la Game,
-    MVP/DOFD connus à la clôture des votes."""
+    DOFD connu à la clôture des votes."""
     return {
         "gameId": game_id,
         "gameNumber": game_number,
@@ -608,8 +608,9 @@ class EchecDm(BaseModel):
 class Voter(BaseModel):
     """`VoterRequest` du contrat OpenAPI (tag Bot)."""
 
+    model_config = {"extra": "forbid"}
+
     votantDiscordId: str
-    mvpPlayerId: int | None = None
     dofdPlayerId: int | None = None
 
 
@@ -652,6 +653,7 @@ class FakeShamelessApi:
         self.results: dict[int, dict[str, Any]] = {}        # game_id -> ResultatsDesVotes forcé
         self.clips: dict[str, dict[str, Any]] = {}  # attachmentId -> ClipDuBot renvoyé
         self.clip_files: dict[str, bytes] = {}  # attachmentId -> vidéo reçue
+        self.clip_max_bytes: int | None = None  # `tailleMaxClipOctets` ; None : ancien Shameless
         self.clip_game_id: int | None = None  # Game que l'API rattache (défaut : aucune)
         self.clip_rattachement: str | None = None
         self.status: int | None = None  # force la réponse (erreur API) ; None -> 200/201
@@ -701,13 +703,8 @@ class FakeShamelessApi:
             return self.results[game_id]
         statut = self.vote_status.get(game_id, "ouverts")
         bulletins = self.votes.get(game_id, {})
-        votants = sum(1 for b in bulletins.values() if b["mvpPlayerId"] is not None or b["dofdPlayerId"] is not None)
+        votants = sum(1 for b in bulletins.values() if b["dofdPlayerId"] is not None)
         hidden = {"gagnants": [], "decompte": []}
-        titles = (
-            {titre: self._titre(game_id, f"{titre}PlayerId") for titre in ("mvp", "dofd")}
-            if statut == "clos"
-            else {titre: dict(hidden) for titre in ("mvp", "dofd")}
-        )
         completed = (self.games.get(game_id) or {}).get("completedAt")
         return {
             "gameId": game_id,
@@ -715,7 +712,7 @@ class FakeShamelessApi:
             "ouvertureLe": completed,
             "fermetureLe": None,
             "votants": votants,
-            **titles,
+            "dofd": self._titre(game_id, "dofdPlayerId") if statut == "clos" else hidden,
         }
 
     def _build_app(self) -> FastAPI:
@@ -763,7 +760,7 @@ class FakeShamelessApi:
         async def sante(request: Request):
             record(request)
             guard(request)
-            return {"status": "ok"}
+            return {"status": "ok", **({"tailleMaxClipOctets": api.clip_max_bytes} if api.clip_max_bytes else {})}
 
         @app.post("/bot/series/{series_id}/liens-capitaine/{equipe}/dm-envoye", status_code=204)
         async def dm_envoye(series_id: int, equipe: str, request: Request):
@@ -819,7 +816,7 @@ class FakeShamelessApi:
                     status_code=400,
                     detail="Seuls les dix Joueurs de la game et les Spectateurs présents en vocal peuvent voter.",
                 )
-            for titre, player_id in (("MVP", payload.mvpPlayerId), ("DOFD", payload.dofdPlayerId)):
+            for titre, player_id in (("DOFD", payload.dofdPlayerId),):
                 if player_id is None:
                     continue
                 if player_id not in joueurs_par_id:
@@ -827,13 +824,11 @@ class FakeShamelessApi:
                 if str(joueurs_par_id[player_id].get("discordId")) == payload.votantDiscordId:
                     raise HTTPException(status_code=400, detail=f"Tu ne peux pas voter pour toi-même ({titre}).")
             api.votes.setdefault(game_id, {})[payload.votantDiscordId] = {
-                "mvpPlayerId": payload.mvpPlayerId,
                 "dofdPlayerId": payload.dofdPlayerId,
             }
             return {
                 "gameId": game_id,
                 "votantDiscordId": payload.votantDiscordId,
-                "mvpPlayerId": payload.mvpPlayerId,
                 "dofdPlayerId": payload.dofdPlayerId,
             }
 

@@ -83,7 +83,6 @@ async def test_a_pronostic_is_sent_with_every_contract_field(fake_api):
         nom="Alice",
         game_number=1,
         equipe_gagnante="A",
-        mvp_player_id=11,
         dofd_player_id=21,
     )
     await client.aclose()
@@ -95,7 +94,6 @@ async def test_a_pronostic_is_sent_with_every_contract_field(fake_api):
         "pronostiqueurNom": "Alice",
         "gameNumber": 1,
         "equipeGagnante": "A",
-        "mvpPlayerId": 11,
         "dofdPlayerId": 21,
     }
 
@@ -111,7 +109,6 @@ async def test_a_partial_pronostic_sends_explicit_nulls(fake_api):
         "pronostiqueurNom": None,
         "gameNumber": 1,
         "equipeGagnante": "B",
-        "mvpPlayerId": None,
         "dofdPlayerId": None,
     }
 
@@ -249,30 +246,26 @@ async def test_a_spectator_builds_a_pronostic_that_is_transmitted_to_the_api(
     interaction = FakeInteraction(user=FakeMember(500, name="Alice"))
 
     await view.select_winner(interaction, "A")
-    await view.select_mvp(interaction, 11)
     await view.select_dofd(interaction, 21)
 
-    # l'API remplace le pronostic entier : le dernier envoi porte les trois choix
+    # l'API remplace le pronostic entier : le dernier envoi porte les deux choix
     assert put_payloads(fake_api)[-1] == {
         "pronostiqueurDiscordId": "500",
         "pronostiqueurNom": "Alice",
         "gameNumber": 1,
         "equipeGagnante": "A",
-        "mvpPlayerId": 11,
         "dofdPlayerId": 21,
     }
     assert interaction.replies[-1]["ephemeral"] is True
     assert "enregistré" in interaction.content
 
 
-async def test_each_player_menu_updates_its_own_title_without_guessing_from_the_custom_id(
+async def test_the_player_menu_updates_the_dofd(
     pronostics_guild, fake_bot, shameless_settings, fake_api, make_client, post_event
 ):
     _cog, _client, view = await open_bulletin(pronostics_guild, fake_bot, shameless_settings, fake_api, make_client, post_event)
     interaction = FakeInteraction(user=FakeMember(500, name="Alice"))
 
-    # les callbacks réels des menus : le rôle passé à la construction décide du titre visé
-    await choose(view, view.mvp.custom_id, interaction, ["11"])
     await choose(view, view.dofd.custom_id, interaction, ["21"])
 
     assert put_payloads(fake_api)[-1] == {
@@ -280,7 +273,6 @@ async def test_each_player_menu_updates_its_own_title_without_guessing_from_the_
         "pronostiqueurNom": "Alice",
         "gameNumber": 1,
         "equipeGagnante": None,
-        "mvpPlayerId": 11,
         "dofdPlayerId": 21,
     }
 
@@ -303,7 +295,7 @@ async def test_a_choice_outside_the_composition_is_refused_without_calling_the_a
     _cog, _client, view = await open_bulletin(pronostics_guild, fake_bot, shameless_settings, fake_api, make_client, post_event)
     interaction = FakeInteraction(user=FakeMember(500, name="Alice"))
 
-    await view.select_mvp(interaction, 999)  # aucun Joueur de la Série
+    await view.select_dofd(interaction, 999)  # aucun Joueur de la Série
 
     assert put_payloads(fake_api) == []
     assert "invalide" in interaction.content
@@ -368,8 +360,8 @@ WINNER_KNOWN_ONLY = game_pronostics(
     votes_clos=False,
     pronostics=[
         pronostic_evalue("500", "Alice", equipe="A", equipe_correct=True,
-                         mvp=joueur_pronostique("A1", 11, None), dofd=joueur_pronostique("B1", 21, None)),
-        pronostic_evalue("501", "Bob", equipe="B", equipe_correct=False, mvp=None, dofd=None),
+                         dofd=joueur_pronostique("B1", 21, None)),
+        pronostic_evalue("501", "Bob", equipe="B", equipe_correct=False, dofd=None),
     ],
 )
 
@@ -380,9 +372,9 @@ EVERYTHING_KNOWN = game_pronostics(
     votes_clos=True,
     pronostics=[
         pronostic_evalue("500", "Alice", equipe="A", equipe_correct=True,
-                         mvp=joueur_pronostique("A1", 11, True), dofd=joueur_pronostique("B1", 21, True)),
+                         dofd=joueur_pronostique("B1", 21, True)),
         pronostic_evalue("501", "Bob", equipe="B", equipe_correct=False,
-                         mvp=joueur_pronostique("A1", 11, True), dofd=joueur_pronostique("B1", 21, False)),
+                         dofd=joueur_pronostique("B1", 21, False)),
     ],
 )
 
@@ -407,12 +399,11 @@ async def test_the_winner_answer_is_announced_as_soon_as_the_game_completes(
     assert len(winner) == 1
     text = embed_text(winner[0]["embed"])
     assert "Team A" in text and "Alice" in text and "Bob" not in text  # seul Alice a vu juste
-    assert result_embeds(channel, "MVP") == []  # pas encore connu
-    assert result_embeds(channel, "GROSSE MERDE") == []
+    assert result_embeds(channel, "GROSSE MERDE") == []  # pas encore connu
     assert any("Game 2" in (m["embed"].title or "") for m in channel.sent)  # Game suivante proposée
 
 
-async def test_mvp_and_dofd_are_announced_separately_once_the_votes_close(
+async def test_the_dofd_is_announced_once_the_votes_close(
     pronostics_guild, fake_bot, shameless_settings, fake_api, make_client, post_event
 ):
     fake_api.game_pronostics[1] = WINNER_KNOWN_ONLY
@@ -423,18 +414,15 @@ async def test_mvp_and_dofd_are_announced_separately_once_the_votes_close(
     fake_api.game_pronostics[1] = EVERYTHING_KNOWN  # les votes sont clos
     await cog.reconcile_pronostics()
 
-    mvp = result_embeds(channel, "MVP")
     dofd = result_embeds(channel, "GROSSE MERDE")
-    assert len(mvp) == 1 and len(dofd) == 1  # deux annonces distinctes
-    mvp_text = embed_text(mvp[0]["embed"])
+    assert len(dofd) == 1
     dofd_text = embed_text(dofd[0]["embed"])
-    assert "A1" in mvp_text and "Alice" in mvp_text and "Bob" in mvp_text
     assert "B1" in dofd_text and "Alice" in dofd_text and "Bob" not in dofd_text
     # aucun point, aucun classement, aucun titre Doyen
-    assert "point" in mvp_text and "classement" in mvp_text and "Doyen" not in mvp_text
+    assert "point" in dofd_text and "classement" in dofd_text and "Doyen" not in dofd_text
 
     await cog.reconcile_pronostics()  # re-vérification : rien n'est ré-annoncé
-    assert len(result_embeds(channel, "MVP")) == 1
+    assert len(result_embeds(channel, "GROSSE MERDE")) == 1
 
 
 async def test_a_game_without_pronostics_result_is_acknowledged(
@@ -517,12 +505,28 @@ async def test_a_restart_announces_the_results_that_became_available_while_the_b
     await post_event(client, game_completed(game_id=1, series_id=5, winner="A"))
     channel = pronostics_guild.get_channel(PRONOSTICS)
     assert len(result_embeds(channel, "Vainqueur")) == 1
-    assert result_embeds(channel, "MVP") == []  # votes encore ouverts
+    assert result_embeds(channel, "GROSSE MERDE") == []  # votes encore ouverts
 
-    # les votes se clôturent pendant l'arrêt : au redémarrage, MVP et DOFD sont annoncés
+    # les votes se clôturent pendant l'arrêt : au redémarrage, le DOFD est annoncé
     fake_api.game_pronostics[1] = EVERYTHING_KNOWN
     rebooted = FakeBot(guilds=[pronostics_guild])
     await load_pronostics(rebooted, settings, api=api_client(fake_api))
 
-    assert len(result_embeds(channel, "MVP")) == 1
     assert len(result_embeds(channel, "GROSSE MERDE")) == 1
+
+
+async def test_results_pending_when_the_function_is_cut_never_come_out_later(
+    pronostics_guild, fake_bot, shameless_settings, fake_api, make_client, post_event
+):
+    fake_api.game_pronostics[1] = WINNER_KNOWN_ONLY
+    cog, client = await started_series(pronostics_guild, fake_bot, shameless_settings, fake_api, make_client, post_event)
+    await post_event(client, game_completed(game_id=1, series_id=5, winner="A"))  # GROSSE MERDE en attente
+    fake_api.game_pronostics[1] = EVERYTHING_KNOWN
+
+    cog.settings.pronostics_enabled = False
+    await cog.reconcile_pronostics()  # la boucle passe pendant la coupure
+    cog.settings.pronostics_enabled = True
+    await cog.reconcile_pronostics()
+    await cog.on_ready()
+
+    assert result_embeds(pronostics_guild.get_channel(PRONOSTICS), "GROSSE MERDE") == []

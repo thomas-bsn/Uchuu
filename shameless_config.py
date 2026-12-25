@@ -15,6 +15,8 @@ from dataclasses import dataclass
 class ShamelessSettings:
     # Secret HMAC des webhooks API -> bot (distinct de bot_api_key)
     webhook_secret: str | None = None
+    # Change quand le bot est relié à un autre Shameless : ses numéros de Game et de Série recommencent à 1
+    link_id: str = ""
     # SQLite local (dédup des webhooks, présences...) -> volume persistant en Docker
     db_path: str = "data/shameless.sqlite3"
     # Fenêtre max entre X-Shameless-Timestamp et maintenant
@@ -34,7 +36,7 @@ class ShamelessSettings:
     team1_voice_id: int | None = None
     team2_voice_id: int | None = None
     announce_channel_id: int | None = None
-    # Salon des bulletins MVP/DOFD (#15)
+    # Salon des bulletins de vote (#15)
     vote_channel_id: int | None = None
     # Durée du vote : la clôture est annoncée `CompletedAt` + cette durée (10 min)
     vote_duration_seconds: float = 600.0
@@ -50,10 +52,14 @@ class ShamelessSettings:
     clips_enabled: bool = True
     # #16 : salon des bulletins de pronostics. Vide -> la fonctionnalité est désactivée.
     pronostics_channel_id: int | None = None
-    # Intervalle de re-vérification des résultats de pronostics (MVP/DOFD après clôture
+    # Intervalle de re-vérification des résultats de pronostics (DOFD après clôture
     # des votes). <= 0 : pas de boucle (les events et le démarrage suffisent).
     pronostics_reconcile_seconds: float = 60.0
     # Salon des clips : absent = dépôt des vidéos désactivé
     clips_channel_id: int | None = None
     # Taille max d'une vidéo déposée : `Clips:MaxFileSizeBytes` côté API (500 Mo par défaut)
     clips_max_bytes: int = 500 * 1024 * 1024
+
+    def scoped(self, number: int | str) -> str:
+        """Numéro de Game ou de Série pour un `custom_id`, distinct d'un Shameless à l'autre."""
+        return f"{self.link_id}-{number}" if self.link_id else str(number)

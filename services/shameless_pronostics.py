@@ -11,15 +11,11 @@ from dataclasses import dataclass, replace
 
 import discord
 
-from services.shameless_pronostics_store import TITLE_DOFD, TITLE_EQUIPE, TITLE_MVP
+from services.shameless_pronostics_store import TITLE_DOFD, TITLE_EQUIPE
 from services.shameless_recap import GOLD
 
 TEAM_KEYS = ("A", "B")
 _NO_CHOICE = "-"
-
-# Rôle d'un menu Joueur : explicite, jamais déduit du `custom_id`
-ROLE_MVP = "mvp"
-ROLE_DOFD = "dofd"
 
 
 @dataclass(frozen=True)
@@ -35,7 +31,7 @@ class PlayerChoice:
 class Composition:
     """La Game ouverte d'une Série et ses dix Joueurs."""
 
-    series_id: int | str  # texte pour un bulletin de test
+    series_id: int
     game_number: int
     best_of: int
     players: tuple[PlayerChoice, ...]
@@ -51,22 +47,18 @@ class Composition:
 
 @dataclass(frozen=True)
 class PronosticChoice:
-    """Les trois choix d'un pronostic (`None` = pas de choix sur ce titre)."""
+    """Les deux choix d'un pronostic (`None` = pas de choix sur ce titre)."""
 
     equipe_gagnante: str | None = None
-    mvp_player_id: int | None = None
     dofd_player_id: int | None = None
 
     def is_valid_for(self, composition: Composition) -> bool:
         if self.equipe_gagnante not in (None, *TEAM_KEYS):
             return False
-        for player_id in (self.mvp_player_id, self.dofd_player_id):
-            if player_id is not None and player_id not in composition.player_ids:
-                return False
-        return True
+        return self.dofd_player_id is None or self.dofd_player_id in composition.player_ids
 
 
-def composition_of(preview: object, series_id: int | str) -> Composition | None:
+def composition_of(preview: object, series_id: int) -> Composition | None:
     """`PronosticsDeLaSerie` -> composition, ou None si aucune Game n'est ouverte.
 
     `gameNumber` null (Game lancée / Série terminée) ou composition illisible : rien à
@@ -113,7 +105,7 @@ def pronostics_embed(composition: Composition) -> discord.Embed:
         title=f"🎯 Pronostics — Game {composition.game_number}",
         colour=GOLD,
         description=(
-            "Devine l'équipe gagnante, le MVP et la GROSSE MERDE de la prochaine Game.\n"
+            "Devine l'équipe gagnante et la GROSSE MERDE de la prochaine Game.\n"
             "Choisis dans les menus ci-dessous : ton pronostic est transmis aussitôt."
         ),
     )
@@ -130,9 +122,6 @@ def result_embed(title: str, result: dict, winner: str | None = None) -> discord
     if title == TITLE_EQUIPE:
         label = "Vainqueur"
         answer = _winner_answer(result, winner)
-    elif title == TITLE_MVP:
-        label = "MVP"
-        answer = ", ".join(_correct_players(result, TITLE_MVP)) or "aucun Joueur"
     else:
         label = "GROSSE MERDE"
         answer = ", ".join(_correct_players(result, TITLE_DOFD)) or "aucun Joueur"
@@ -169,7 +158,7 @@ def _correct_choice(pronostic: dict, title: str) -> dict | None:
 
 
 def _correct_players(result: dict, title: str) -> list[str]:
-    """Les Joueurs élus (MVP/DOFD) d'après les pronostics corrects, sans doublon."""
+    """Les Joueurs élus d'après les pronostics corrects, sans doublon."""
     prenoms: list[str] = []
     for pronostic in _pronostics(result):
         choice = _correct_choice(pronostic, title)
@@ -204,23 +193,20 @@ class PronosticsView(discord.ui.View):
     """Bulletin persistant : chaque choix met à jour le pronostic du Spectateur et le
     transmet aussitôt (l'API remplace le pronostic entier)."""
 
-    def __init__(self, composition: Composition, on_submit):
+    def __init__(self, composition: Composition, on_submit, *, key: str | None = None):
+        """`key` : ce qui distingue ses `custom_id`, par défaut le numéro de Série."""
         super().__init__(timeout=None)
         self.composition = composition
         self._on_submit = on_submit
         self._choices: dict[int, PronosticChoice] = {}
-        prefix = f"pronostics:{composition.series_id}:{composition.game_number}"
+        prefix = f"pronostics:{key or composition.series_id}:{composition.game_number}"
         self.winner = _WinnerSelect(self, f"{prefix}:winner")
-        self.mvp = _PlayerSelect(self, f"{prefix}:mvp", "MVP pronostiqué", role=ROLE_MVP)
-        self.dofd = _PlayerSelect(self, f"{prefix}:dofd", "GROSSE MERDE pronostiquée", role=ROLE_DOFD)
-        for item in (self.winner, self.mvp, self.dofd):
+        self.dofd = _PlayerSelect(self, f"{prefix}:dofd", "GROSSE MERDE pronostiquée")
+        for item in (self.winner, self.dofd):
             self.add_item(item)
 
     async def select_winner(self, interaction, equipe_gagnante: str | None) -> None:
         await self._update(interaction, equipe_gagnante=equipe_gagnante)
-
-    async def select_mvp(self, interaction, player_id: int | None) -> None:
-        await self._update(interaction, mvp_player_id=player_id)
 
     async def select_dofd(self, interaction, player_id: int | None) -> None:
         await self._update(interaction, dofd_player_id=player_id)
@@ -257,7 +243,7 @@ class _WinnerSelect(discord.ui.Select):
 
 
 class _PlayerSelect(discord.ui.Select):
-    def __init__(self, view: PronosticsView, custom_id: str, placeholder: str, *, role: str):
+    def __init__(self, view: PronosticsView, custom_id: str, placeholder: str):
         options = [discord.SelectOption(label=p.prenom, value=str(p.player_id)) for p in view.composition.players]
         options.append(discord.SelectOption(label="Aucune prédiction", value=_NO_CHOICE))
         super().__init__(
@@ -268,12 +254,7 @@ class _PlayerSelect(discord.ui.Select):
             options=options,
         )
         self._view = view
-        self._role = role  # rôle explicite : jamais deviné depuis le custom_id
 
     async def callback(self, interaction):
         raw = _selected(self.values)
-        player_id = None if raw is None else int(raw)
-        if self._role == ROLE_MVP:
-            await self._view.select_mvp(interaction, player_id)
-        else:
-            await self._view.select_dofd(interaction, player_id)
+        await self._view.select_dofd(interaction, None if raw is None else int(raw))

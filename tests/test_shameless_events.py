@@ -1,6 +1,6 @@
 """Dispatcher webhook : plusieurs handlers par type d'event (chaînage des cogs).
 
-#5 possède `game_started` / `game_completed`, #4 `teams_formed`, #15 les votes MVP/DOFD et
+#5 possède `game_started` / `game_completed`, #4 `teams_formed`, #15 les votes et
 #16 (pronostics) doit observer les mêmes events sans remplacer leurs handlers. Le
 contrôleur webhook parcourt donc `handlers_for`, dans l'ordre d'enregistrement.
 """

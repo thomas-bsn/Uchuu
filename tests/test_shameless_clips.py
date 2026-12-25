@@ -221,6 +221,11 @@ def test_a_naive_publication_time_is_read_as_utc():
 # COG : le salon #clips configuré
 # =========================
 
+def deposits(fake_api):
+    """Les appels à l'API, sans la lecture de sa limite de taille."""
+    return [call for call in fake_api.calls if call.path != "/bot/sante"]
+
+
 @pytest.fixture
 def clips_channel(guild):
     return guild.add_text_channel(CLIPS, name="clips")
@@ -242,7 +247,7 @@ async def test_a_video_dropped_in_the_clips_channel_is_deposited_to_the_api(clip
 
     await clips.on_message(clip_message(clips_channel, attachments=[attachment]))
 
-    call = fake_api.calls[0]
+    call = deposits(fake_api)[0]
     assert (call.method, call.path) == ("POST", "/bot/clips")
     assert call.payload["messageId"] == "9001"
     assert call.payload["attachmentId"] == "7001"
@@ -257,14 +262,14 @@ async def test_a_video_dropped_in_the_clips_channel_is_deposited_to_the_api(clip
 async def test_every_attachment_of_the_message_is_deposited(clips, clips_channel, fake_api):
     await clips.on_message(clip_message(clips_channel, attachments=[clip_attachment(7001), clip_attachment(7002)]))
 
-    assert [call.payload["attachmentId"] for call in fake_api.calls] == ["7001", "7002"]
+    assert [call.payload["attachmentId"] for call in deposits(fake_api)] == ["7001", "7002"]
     assert sorted(fake_api.clips) == ["7001", "7002"]
 
 
 async def test_messages_outside_the_clips_channel_are_ignored(clips, clips_channel, guild, fake_api):
     await clips.on_message(clip_message(guild.get_channel(ANNOUNCE), attachments=[clip_attachment()]))
 
-    assert fake_api.calls == []
+    assert deposits(fake_api) == []
     assert clips_channel.sent == []
 
 
@@ -274,7 +279,7 @@ async def test_nothing_happens_when_the_clips_channel_is_not_configured(fake_bot
 
     await clips.on_message(clip_message(clips_channel, attachments=[clip_attachment()]))
 
-    assert fake_api.calls == []
+    assert deposits(fake_api) == []
 
 
 async def test_the_bot_does_not_deposit_its_own_messages(clips, clips_channel, fake_api):
@@ -282,13 +287,13 @@ async def test_the_bot_does_not_deposit_its_own_messages(clips, clips_channel, f
 
     await clips.on_message(clip_message(clips_channel, author=author, attachments=[clip_attachment()]))
 
-    assert fake_api.calls == []
+    assert deposits(fake_api) == []
 
 
 async def test_a_message_without_attachment_does_nothing(clips, clips_channel, fake_api):
     await clips.on_message(clip_message(clips_channel, content="bien joué les reufs"))
 
-    assert fake_api.calls == []
+    assert deposits(fake_api) == []
     assert clips_channel.sent == []
 
 
@@ -301,7 +306,7 @@ async def test_the_three_video_types_are_transmitted_with_their_contract_content
 ):
     await clips.on_message(clip_message(clips_channel, attachments=[clip_attachment(7001, filename=filename, content_type=content_type)]))
 
-    assert fake_api.calls[0].payload["fichier"]["content_type"] == content_type
+    assert deposits(fake_api)[0].payload["fichier"]["content_type"] == content_type
 
 
 async def test_a_non_video_attachment_is_refused_to_its_author_without_any_download(clips, clips_channel, fake_api):
@@ -309,7 +314,7 @@ async def test_a_non_video_attachment_is_refused_to_its_author_without_any_downl
 
     await clips.on_message(clip_message(clips_channel, attachments=[attachment]))
 
-    assert fake_api.calls == []
+    assert deposits(fake_api) == []
     assert attachment.reads == 0  # refus avant tout téléchargement
     assert clips_channel.sent == [
         {
@@ -330,7 +335,7 @@ async def test_a_video_over_the_configured_limit_is_refused_without_any_download
 
     await clips.on_message(clip_message(clips_channel, attachments=[attachment]))
 
-    assert fake_api.calls == []
+    assert deposits(fake_api) == []
     assert attachment.reads == 0
     assert clips_channel.sent[0]["content"] == "Un clip ne dépasse pas 10 Mo."
 
@@ -340,7 +345,7 @@ async def test_an_empty_video_is_refused_to_its_author(clips, clips_channel, fak
 
     await clips.on_message(clip_message(clips_channel, attachments=[attachment]))
 
-    assert fake_api.calls == []
+    assert deposits(fake_api) == []
     assert clips_channel.sent[0]["content"] == "La vidéo du clip est vide."
 
 
@@ -349,7 +354,7 @@ async def test_a_refused_attachment_does_not_prevent_the_others_from_being_depos
 
     await clips.on_message(clip_message(clips_channel, attachments=[refused, clip_attachment(7002)]))
 
-    assert [call.payload["attachmentId"] for call in fake_api.calls] == ["7002"]
+    assert [call.payload["attachmentId"] for call in deposits(fake_api)] == ["7002"]
     assert clips_channel.sent[0]["reply_to"] == 9001
 
 
@@ -374,7 +379,7 @@ async def test_a_transient_panne_is_replayed_with_the_same_attachment_id_without
 
     await clips.on_message(clip_message(clips_channel, attachments=[clip_attachment(7001)]))
 
-    assert [call.payload["attachmentId"] for call in fake_api.calls] == ["7001", "7001"]
+    assert [call.payload["attachmentId"] for call in deposits(fake_api)] == ["7001", "7001"]
     assert list(fake_api.clips) == ["7001"]  # un seul clip stocké
     assert fake_api.clip_files["7001"] == CLIP_FILE
     assert clips_channel.sent == []
@@ -385,8 +390,8 @@ async def test_an_api_panne_after_the_replays_is_reported_honestly_to_the_author
 
     await clips.on_message(clip_message(clips_channel, attachments=[clip_attachment(7001)]))
 
-    assert {call.payload["attachmentId"] for call in fake_api.calls} == {"7001"}  # même pièce jointe rejouée
-    assert len(fake_api.calls) >= 2  # au moins un rejeu du même attachmentId
+    assert {call.payload["attachmentId"] for call in deposits(fake_api)} == {"7001"}  # même pièce jointe rejouée
+    assert len(deposits(fake_api)) >= 2  # au moins un rejeu du même attachmentId
     assert fake_api.clips == {}  # rien de stocké
     content = clips_channel.sent[0]["content"]
     assert "réessaie" in content
@@ -403,7 +408,7 @@ async def test_a_missing_api_configuration_is_reported_instead_of_raising(
     await clips.on_message(clip_message(clips_channel, attachments=[clip_attachment(7001)]))
 
     assert "SHAMELESS_API_URL" in clips_channel.sent[0]["content"]
-    assert fake_api.calls == []
+    assert deposits(fake_api) == []
 
 
 async def test_a_deposit_success_is_traced_without_ever_showing_the_key(clips, clips_channel, fake_api, caplog):
@@ -415,7 +420,7 @@ async def test_a_deposit_success_is_traced_without_ever_showing_the_key(clips, c
 
     assert "7001" in caplog.text  # le dépôt est vérifiable côté opérateur
     assert fake_api.api_key not in caplog.text
-    assert len(fake_api.calls) == 1  # le rattachement à une Game reste à l'API
+    assert len(deposits(fake_api)) == 1  # le rattachement à une Game reste à l'API
 
 
 async def test_the_api_key_is_never_shown_in_discord_nor_in_logs(clips, clips_channel, fake_api, caplog):
@@ -453,3 +458,24 @@ def test_the_clips_channel_and_the_size_limit_come_from_the_environment():
 
 def test_the_size_limit_defaults_to_the_500_mb_of_the_api():
     assert BotSettings.from_env(MINIMAL_ENV).shameless.clips_max_bytes == 500 * 1024 * 1024
+
+
+@pytest.mark.parametrize("theirs, ours, message", [
+    (5, 10, "Un clip ne dépasse pas 5 Mo."), (10, 5, "Un clip ne dépasse pas 5 Mo."), (10, 10, None), (None, 10, None),
+])
+async def test_the_smallest_of_both_limits_applies_to_the_deposit_and_to_the_test(
+    fake_bot, clips_channel, settings, fake_api, theirs, ours, message
+):
+    mega = 1024 * 1024
+    fake_api.clip_max_bytes = theirs and theirs * mega
+    clips = await load_clips(fake_bot, replace(settings, clips_max_bytes=ours * mega), api=api_client(fake_api))
+    video = clip_attachment(7001, size=7 * mega)
+
+    clips.judge_next(CLIPS)
+    await clips.on_message(clip_message(clips_channel, attachments=[video]))
+    verdict = clips_channel.sent.pop()["content"]
+    await clips.on_message(clip_message(clips_channel, attachments=[video]))
+
+    assert (message or "serait acceptée") in verdict
+    assert [m["content"] for m in clips_channel.sent] == ([message] if message else [])
+    assert video.reads == (0 if message else 1)

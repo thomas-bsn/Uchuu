@@ -1,4 +1,4 @@
-"""Rendu Discord et vue persistante du vote MVP/DOFD d'une Game (#15).
+"""Rendu Discord et vue persistante du vote GROSSE MERDE (le `dofd` de l'API) d'une Game (#15).
 
 Les Joueurs viennent de `GET /bot/games/{id}` (source de vérité de l'API) : ce module ne
 décide ni de l'éligibilité ni du résultat. Le bulletin n'affiche **aucun** décompte ni
@@ -31,10 +31,6 @@ def _clip(text: str, limit: int) -> str:
 # =========================
 # custom_id STABLES (persistance de la vue)
 # =========================
-
-def mvp_custom_id(game_id: str | int) -> str:
-    return f"vote:mvp:{game_id}"
-
 
 def dofd_custom_id(game_id: str | int) -> str:
     return f"vote:dofd:{game_id}"
@@ -90,13 +86,13 @@ def _game_label(game: dict[str, Any]) -> str:
 # =========================
 
 def bulletin_embed(game: dict[str, Any], deadline: float | None = None) -> discord.Embed:
-    """Bulletin MVP/DOFD : la composition, jamais un décompte."""
+    """Bulletin : la composition, jamais un décompte."""
     players = players_of_context(game)
     embed = discord.Embed(
-        title=_clip(f"🗳️ {_game_label(game)} — MVP & GROSSE MERDE", TITLE_MAX),
+        title=_clip(f"🗳️ {_game_label(game)} — GROSSE MERDE", TITLE_MAX),
         description=(
-            "Choisis le **MVP** et la **GROSSE MERDE** avec les menus ci-dessous, puis valide ton bulletin.\n"
-            "Tu peux n'en choisir qu'un, ou t'abstenir : ton bulletin reste modifiable."
+            "Choisis la **GROSSE MERDE** dans le menu ci-dessous, puis valide ton bulletin.\n"
+            "Tu peux t'abstenir : ton bulletin reste modifiable."
         ),
         color=GOLD,
     )
@@ -132,27 +128,22 @@ def decompte_line(titre: dict[str, Any]) -> str:
 
 
 def results_embed(results: dict[str, Any]) -> discord.Embed:
-    """Résultats de clôture : MVP et DOFD, tous les Joueurs à égalité reconnus."""
+    """Résultats de clôture : tous les Joueurs à égalité reconnus."""
     embed = discord.Embed(
         title=_clip(f"🏆 Résultats des votes — Game {results.get('gameId')}", TITLE_MAX),
         color=GREEN,
     )
-    for field, label in (("mvp", "MVP"), ("dofd", "GROSSE MERDE")):
-        titre = results.get(field) if isinstance(results.get(field), dict) else {}
-        value = _titre_line(titre)
-        decompte = decompte_line(titre)
-        if decompte:
-            value = f"{value}\n{decompte}"
-        embed.add_field(name=label, value=_clip(value, FIELD_VALUE_MAX), inline=False)
-    return embed
+    titre = results.get("dofd") if isinstance(results.get("dofd"), dict) else {}
+    value = "\n".join(filter(None, (_titre_line(titre), decompte_line(titre))))
+    return embed.add_field(name="GROSSE MERDE", value=_clip(value, FIELD_VALUE_MAX), inline=False)
 
 
 # =========================
 # VUE PERSISTANTE
 # =========================
 
-# on_submit(interaction, mvp_player_id, dofd_player_id)
-SubmitHandler = Callable[[discord.Interaction, int | None, int | None], Awaitable[None]]
+# on_submit(interaction, dofd_player_id)
+SubmitHandler = Callable[[discord.Interaction, int | None], Awaitable[None]]
 
 
 class _ChoiceSelect(discord.ui.Select):
@@ -176,10 +167,9 @@ class _SubmitButton(discord.ui.Button):
 
 
 class BulletinDeVote(discord.ui.View):
-    """Bulletin MVP/DOFD d'une Game : un choix par titre, validé en un seul bulletin.
+    """Bulletin GROSSE MERDE d'une Game.
 
-    Les sélections sont mémorisées par votant jusqu'à « Valider » ; l'API ne reçoit jamais
-    deux bulletins partiels (le PUT porte MVP **et** DOFD). Aucun décompte n'est conservé :
+    Le choix est mémorisé par votant jusqu'à « Valider ». Aucun décompte n'est conservé :
     seul `on_submit` parle à l'API.
     """
 
@@ -188,40 +178,24 @@ class BulletinDeVote(discord.ui.View):
         self.game_id = game_id
         self.players = list(players)
         self._on_submit = on_submit
-        self._pending: dict[int, dict[str, int | None]] = {}
+        self._pending: dict[int, int | None] = {}
 
-        options = [
-            discord.SelectOption(label=p["prenom"][:100], value=str(p["playerId"])) for p in self.players
-        ]
-        self.add_item(
-            _ChoiceSelect(
-                custom_id=mvp_custom_id(game_id),
-                placeholder="MVP de la Game",
-                options=options,
-                on_choice=self._choice_made("mvp"),
-            )
-        )
         self.add_item(
             _ChoiceSelect(
                 custom_id=dofd_custom_id(game_id),
                 placeholder="GROSSE MERDE de la Game",
-                options=options,
-                on_choice=self._choice_made("dofd"),
+                options=[
+                    discord.SelectOption(label=p["prenom"][:100], value=str(p["playerId"])) for p in self.players
+                ],
+                on_choice=self._choose,
             )
         )
         self.add_item(_SubmitButton(custom_id=submit_custom_id(game_id), on_click=self.submit))
 
-    def _choice_made(self, title: str):
-        async def handler(interaction: discord.Interaction, values: list[str]) -> None:
-            self.choose(interaction.user.id, title, int(values[0]) if values else None)
-            # acquitte la sélection sans bruit ; le bulletin part au clic sur « Valider »
-            await interaction.response.defer(ephemeral=True)
-
-        return handler
-
-    def choose(self, user_id: int, title: str, player_id: int | None) -> None:
-        self._pending.setdefault(user_id, {})[title] = player_id
+    async def _choose(self, interaction: discord.Interaction, values: list[str]) -> None:
+        self._pending[interaction.user.id] = int(values[0]) if values else None
+        # acquitte la sélection sans bruit ; le bulletin part au clic sur « Valider »
+        await interaction.response.defer(ephemeral=True)
 
     async def submit(self, interaction: discord.Interaction) -> None:
-        pending = self._pending.pop(interaction.user.id, {})
-        await self._on_submit(interaction, pending.get("mvp"), pending.get("dofd"))
+        await self._on_submit(interaction, self._pending.pop(interaction.user.id, None))

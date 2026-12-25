@@ -1,8 +1,8 @@
 """Cog Shameless « Pronostics » (#16).
 
-Avant chaque Game, les Spectateurs pronostiquent dans Discord l'équipe gagnante, le MVP et
+Avant chaque Game, les Spectateurs pronostiquent dans Discord l'équipe gagnante et
 le DOFD ; le bot transmet via `PUT /bot/series/{id}/pronostics` (verrouillé au
-`game_started`) et, après `game_completed`, annonce les bonnes réponses (vainqueur, MVP,
+`game_started`) et, après `game_completed`, annonce les bonnes réponses (vainqueur,
 DOFD séparément) lues sur `GET /bot/games/{id}/pronostics`. Aucun point, classement ni
 titre Doyen.
 
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import partial
 
 from discord.ext import commands
 
@@ -40,7 +41,7 @@ from services.shameless_pronostics import (
     pronostics_embed,
     result_embed,
 )
-from services.shameless_pronostics_store import TITLE_DOFD, TITLE_EQUIPE, TITLE_MVP, TITLES, PronosticsStore
+from services.shameless_pronostics_store import TITLE_DOFD, TITLE_EQUIPE, TITLES, PronosticsStore
 from shameless_config import ShamelessSettings
 
 logger = logging.getLogger(__name__)
@@ -130,6 +131,7 @@ class ShamelessPronostics(commands.Cog):
     # =========================
 
     async def _open_pronostics(self, series_id: int) -> None:
+        link = self.settings.link_id
         try:
             preview = await self._api_client().get_series_pronostics(series_id)
         except ShamelessApiError as error:
@@ -138,10 +140,10 @@ class ShamelessPronostics(commands.Cog):
                 return
             raise  # panne réseau, 5xx ou clé à corriger : Shameless retente
         composition = composition_of(preview, series_id)
-        if composition is None:
-            return  # aucune Game ouverte : rien à proposer
+        if composition is None or link != self.settings.link_id:
+            return  # aucune Game ouverte, ou bot relié ailleurs pendant l'appel : rien à proposer
 
-        view = PronosticsView(composition, on_submit=self._submit)
+        view = PronosticsView(composition, on_submit=partial(self._submit, link), key=self.settings.scoped(series_id))
         if await asyncio.to_thread(self.store.claim_bulletin, series_id, composition.game_number):
             posted = False
             try:
@@ -169,7 +171,10 @@ class ShamelessPronostics(commands.Cog):
     # SOUMISSION D'UN PRONOSTIC (interactions)
     # =========================
 
-    async def _submit(self, interaction, composition: Composition, choice: PronosticChoice) -> None:
+    async def _submit(self, link: str, interaction, composition: Composition, choice: PronosticChoice) -> None:
+        if link != self.settings.link_id:
+            await self._reply(interaction, "Ce bulletin est périmé : le bot est relié à un autre Shameless.")
+            return
         if not self.enabled:
             await self._reply(interaction, "Les pronostics sont coupés pour le moment.")
             return
@@ -183,7 +188,7 @@ class ShamelessPronostics(commands.Cog):
         if not choice.is_valid_for(composition):
             await self._reply(
                 interaction,
-                "Choix invalide : le MVP et la GROSSE MERDE doivent être des Joueurs de la Série, "
+                "Choix invalide : la GROSSE MERDE doit être un Joueur de la Série, "
                 "et l'équipe gagnante « A » ou « B ».",
             )
             return
@@ -198,7 +203,6 @@ class ShamelessPronostics(commands.Cog):
                 nom=self._display_name(interaction),
                 game_number=composition.game_number,
                 equipe_gagnante=choice.equipe_gagnante,
-                mvp_player_id=choice.mvp_player_id,
                 dofd_player_id=choice.dofd_player_id,
             )
         except ShamelessApiError as error:
@@ -225,8 +229,6 @@ class ShamelessPronostics(commands.Cog):
         parts = []
         if choice.equipe_gagnante:
             parts.append(f"vainqueur Team {choice.equipe_gagnante}")
-        if choice.mvp_player_id is not None:
-            parts.append("MVP")
         if choice.dofd_player_id is not None:
             parts.append("GROSSE MERDE")
         recap = ", ".join(parts) if parts else "aucun choix (pronostic retiré)"
@@ -237,6 +239,7 @@ class ShamelessPronostics(commands.Cog):
     # =========================
 
     async def _announce_results(self, game_id: int, series_id: int | None, winner: str | None = None) -> None:
+        link = self.settings.link_id
         try:
             result = await self._api_client().get_game_pronostics(game_id)
         except ShamelessApiError as error:
@@ -244,7 +247,7 @@ class ShamelessPronostics(commands.Cog):
                 logger.warning("shameless: pronostics de la Game %s refusés : %s", game_id, error)
                 return
             raise
-        if not isinstance(result, dict):
+        if not isinstance(result, dict) or link != self.settings.link_id:
             return
 
         pending = False
@@ -271,12 +274,14 @@ class ShamelessPronostics(commands.Cog):
 
     @staticmethod
     def _result_available(title: str, result: dict) -> bool:
-        # le vainqueur se connaît à la clôture de la Game, le MVP/DOFD à la clôture des votes
-        return result.get("votesClos") is True if title in (TITLE_MVP, TITLE_DOFD) else result.get("vainqueurConnu") is True
+        # le vainqueur se connaît à la clôture de la Game, le DOFD à la clôture des votes
+        return result.get("votesClos") is True if title == TITLE_DOFD else result.get("vainqueurConnu") is True
 
     async def reconcile_pronostics(self) -> None:
-        """Re-vérifie les Games en attente : MVP/DOFD arrivent après la clôture des votes."""
+        """Re-vérifie les Games en attente : le DOFD arrive après la clôture des votes."""
         if not self.enabled:
+            # abandonnés : sinon ils sortiraient des jours plus tard, une fois la fonction rallumée
+            await asyncio.to_thread(self.store.forget_pending)
             return
         for game_id, series_id, _game_number in await asyncio.to_thread(self.store.pending):
             await self._announce_results(game_id, series_id)
@@ -288,12 +293,12 @@ class ShamelessPronostics(commands.Cog):
         la Game suivante a pu s'ouvrir pendant l'arrêt (aucun event reçu), ou le bulletin
         d'une Game ouverte n'avait pas pu être publié. Chaque échec est logué sans casser
         le chargement du cog."""
-        if not self.enabled:
-            return
         try:
             await self.reconcile_pronostics()
         except Exception:
             logger.exception("shameless: re-vérification des résultats de pronostics échouée")
+        if not self.enabled:
+            return
         try:
             series_ids = await asyncio.to_thread(self.store.bulletin_series)
         except Exception:

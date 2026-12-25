@@ -306,7 +306,7 @@ const FEATURES = [
     [["spectator_channel_id", "Salon du lien spectateur", "text", "Le même que les annonces"]]],
   ["announces_enabled", "Annonces et récaps", "Annonce la Série, puis le récap de chaque game.",
     [["announce_channel_id", "Salon", "text"]]],
-  ["votes_enabled", "Votes MVP / GROSSE MERDE", "Ouvre le vote à la fin de chaque game.",
+  ["votes_enabled", "Votes GROSSE MERDE", "Ouvre le vote à la fin de chaque game.",
     [["vote_channel_id", "Salon", "text"]]],
   ["pronostics_enabled", "Pronostics", "Fait pronostiquer les spectateurs avant chaque game.",
     [["pronostics_channel_id", "Salon", "text"]]],

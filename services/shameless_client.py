@@ -100,11 +100,10 @@ class ShamelessApiClient:
         nom: str | None,
         game_number: int,
         equipe_gagnante: str | None = None,
-        mvp_player_id: int | None = None,
         dofd_player_id: int | None = None,
     ) -> dict[str, Any]:
         """`PUT /bot/series/{id}/pronostics` : remplace le pronostic du Spectateur (les
-        trois choix à `null` le retirent). Tous les champs du contrat sont envoyés."""
+        deux choix à `null` le retirent). Tous les champs du contrat sont envoyés."""
         response = await self._request(
             "PUT",
             f"/bot/series/{series_id}/pronostics",
@@ -113,7 +112,6 @@ class ShamelessApiClient:
                 "pronostiqueurNom": nom,
                 "gameNumber": game_number,
                 "equipeGagnante": equipe_gagnante,
-                "mvpPlayerId": mvp_player_id,
                 "dofdPlayerId": dofd_player_id,
             },
         )
@@ -124,19 +122,17 @@ class ShamelessApiClient:
         game_id: int,
         votant_discord_id: str,
         *,
-        mvp_player_id: int | None,
         dofd_player_id: int | None,
     ) -> dict[str, Any]:
         """`PUT /bot/games/{id}/votes` : dépose (ou remplace) le bulletin d'un votant.
 
-        Aller-retour tels quels : une omission part en `null`, deux `null` retirent le bulletin.
+        Une abstention part en `null` et retire le bulletin.
         """
         response = await self._request(
             "PUT",
             f"/bot/games/{game_id}/votes",
             json={
                 "votantDiscordId": votant_discord_id,
-                "mvpPlayerId": mvp_player_id,
                 "dofdPlayerId": dofd_player_id,
             },
         )
@@ -190,9 +186,15 @@ class ShamelessApiClient:
             return {}
         return body if isinstance(body, dict) else {}
 
-    async def get_sante(self) -> None:
-        """`GET /bot/sante` : ne lève rien si l'API répond et accepte la clé du bot."""
-        await self._request("GET", "/bot/sante")
+    async def get_sante(self) -> dict[str, Any]:
+        """`GET /bot/sante` : ne lève rien si l'API répond et accepte la clé du bot. Donne aussi
+        `tailleMaxClipOctets`, sauf un ancien Shameless."""
+        response = await self._request("GET", "/bot/sante")
+        try:
+            body = response.json()
+        except ValueError:
+            return {}
+        return body if isinstance(body, dict) else {}
 
     async def _request(
         self,

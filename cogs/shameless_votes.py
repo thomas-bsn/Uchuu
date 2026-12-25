@@ -1,7 +1,7 @@
-"""Cog Shameless « Votes » (#15) : bulletin MVP/DOFD d'une Game, annonce à la clôture.
+"""Cog Shameless « Votes » (#15) : bulletin GROSSE MERDE d'une Game, annonce à la clôture.
 
 À `game_completed`, le bot lit le contexte de la Game (`GET /bot/games/{id}`) et propose le
-bulletin (MVP + DOFD) dans le salon des votes. Chaque bulletin validé part vers
+bulletin dans le salon des votes. Chaque bulletin validé part vers
 `PUT /bot/games/{id}/votes` ; une erreur 400/409 de l'API est affichée au votant. À `votesFermentLe`
 (sinon dix minutes après `completedAt`), le bot relit `GET /bot/games/{id}/votes` et annonce les gagnants (tous les
 ex æquo). L'API reste la seule source des résultats : le bot ne conserve ni décompte ni gagnant.
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from functools import partial
@@ -40,6 +41,9 @@ logger = logging.getLogger(__name__)
 
 # Relecture des résultats si l'API ne les donne pas encore clos (horloges désynchronisées)
 RETRY_DELAY_SECONDS = 30.0
+
+# Menus MVP des bulletins publiés avant leur suppression (ADR 0023 de Shameless)
+RETIRED_MENU = re.compile(r"vote:mvp:|pronostics:.+:mvp$")
 
 
 def deadline_of(completed_at: str | None, duration_seconds: float) -> float | None:
@@ -102,10 +106,11 @@ class ShamelessVotes(commands.Cog):
         game_id = game_id_of(event.data)
         if game_id is None:
             logger.warning(
-                "shameless: game_id absent ou invalide, vote MVP/DOFD ignoré : %r", event.data.get("game_id")
+                "shameless: game_id absent ou invalide, vote ignoré : %r", event.data.get("game_id")
             )
             return
 
+        link = self.settings.link_id
         try:
             game = await self._api_client().get_game(game_id)
         except ShamelessApiError as error:
@@ -115,16 +120,18 @@ class ShamelessVotes(commands.Cog):
                 return
             raise  # panne réseau / 5xx / clé : Shameless retente
 
+        if link != self.settings.link_id:
+            return  # relié à un autre Shameless pendant l'appel : cette Game n'est pas la sienne
         # Shameless fait foi ; une version plus ancienne ne donne pas `votesFermentLe`
         deadline = deadline_of(game.get("votesFermentLe"), 0) or deadline_of(
             game.get("completedAt"), self.settings.vote_duration_seconds
         )
         players = players_of_context(game)
         if game.get("status") != "completed" or deadline is None:
-            logger.warning("shameless: Game %s non terminée, pas de vote MVP/DOFD", game_id)
+            logger.warning("shameless: Game %s non terminée, pas de vote", game_id)
             return
         if not players:
-            logger.warning("shameless: Game %s sans Joueurs, pas de vote MVP/DOFD", game_id)
+            logger.warning("shameless: Game %s sans Joueurs, pas de vote", game_id)
             return
 
         key = str(game_id)
@@ -138,9 +145,9 @@ class ShamelessVotes(commands.Cog):
 
     def _build_view(self, game_id: str, players: list[dict[str, Any]]) -> BulletinDeVote:
         return BulletinDeVote(
-            game_id=game_id,
+            game_id=self.settings.scoped(game_id),
             players=players,
-            on_submit=partial(self._submit_bulletin, game_id, players),
+            on_submit=partial(self._submit_bulletin, self.settings.link_id, game_id, players),
         )
 
     async def _post_bulletin_once(self, game_id: str, game: dict[str, Any], deadline: float, view: BulletinDeVote) -> None:
@@ -165,25 +172,25 @@ class ShamelessVotes(commands.Cog):
 
     async def _submit_bulletin(
         self,
+        link: str,
         game_id: str,
         players: list[dict[str, Any]],
         interaction: discord.Interaction,
-        mvp_player_id: int | None,
         dofd_player_id: int | None,
     ) -> None:
+        if link != self.settings.link_id:
+            await self._reply(interaction, "Ce bulletin est périmé : le bot est relié à un autre Shameless.")
+            return
         if not self.enabled:
             await self._reply(interaction, "Les votes sont coupés pour le moment.")
             return
-        own = linked_player_id(players, interaction.user.id)
-        for titre, player_id in (("MVP", mvp_player_id), ("GROSSE MERDE", dofd_player_id)):
-            if player_id is not None and own is not None and player_id == own:
-                await self._reply(interaction, f"❌ Tu ne peux pas voter pour toi-même ({titre}).")
-                return
+        if dofd_player_id is not None and dofd_player_id == linked_player_id(players, interaction.user.id):
+            await self._reply(interaction, "❌ Tu ne peux pas voter pour toi-même.")
+            return
         try:
             await self._api_client().put_votes(
                 int(game_id),
                 str(interaction.user.id),
-                mvp_player_id=mvp_player_id,
                 dofd_player_id=dofd_player_id,
             )
         except ShamelessApiError as error:
@@ -198,6 +205,11 @@ class ShamelessVotes(commands.Cog):
             interaction, "✅ Ton bulletin est enregistré. Tu peux le modifier jusqu'à la clôture du vote."
         )
 
+    @commands.Cog.listener()
+    async def on_interaction(self, interaction: discord.Interaction) -> None:
+        if RETIRED_MENU.match(str((interaction.data or {}).get("custom_id"))):
+            await self._reply(interaction, "Le vote et le pronostic MVP n'existent plus : ce choix n'est pas pris en compte.")
+
     async def _reply(self, interaction: discord.Interaction, message: str) -> None:
         await interaction.response.send_message(message, ephemeral=True)
 
@@ -207,12 +219,12 @@ class ShamelessVotes(commands.Cog):
 
     async def _reconcile(self) -> None:
         """Relit les fenêtres non annoncées : enregistre la vue, clôt celles échues."""
-        now = self._clock()
+        now, link = self._clock(), self.settings.link_id
         pending = await asyncio.to_thread(self.store.pending)
         for game_id, deadline, players in pending:
             self._register_view(self._build_view(game_id, players))
             if deadline <= now:
-                await self._close_and_announce(game_id)
+                await self._close_and_announce(game_id, link)
             else:
                 self._schedule_close(game_id, deadline)
 
@@ -221,12 +233,15 @@ class ShamelessVotes(commands.Cog):
         if previous is not None:
             previous.cancel()
         delay = max(0.0, deadline - self._clock())
+        link = self.settings.link_id
         handle = asyncio.get_running_loop().call_later(
-            delay, lambda: asyncio.ensure_future(self._close_and_announce(game_id))
+            delay, lambda: asyncio.ensure_future(self._close_and_announce(game_id, link))
         )
         self._closers[game_id] = handle
 
-    async def _close_and_announce(self, game_id: str) -> None:
+    async def _close_and_announce(self, game_id: str, link: str) -> None:
+        if link != self.settings.link_id:
+            return  # vote d'un ancien Shameless : sa Game n'est pas celle du nouveau
         self._closers.pop(game_id, None)
         if not await asyncio.to_thread(self.store.claim_announce, game_id):
             return  # déjà annoncé (rejeu, double réveil)
@@ -239,6 +254,8 @@ class ShamelessVotes(commands.Cog):
             logger.warning("shameless: résultats des votes de la Game %s indisponibles : %s", game_id, error)
             if not error.is_permanent:
                 self._schedule_close(game_id, self._clock() + RETRY_DELAY_SECONDS)
+            return
+        if link != self.settings.link_id:
             return
         if str(results.get("statut")) != "clos":
             # l'API ne dit pas encore clos (horloges) : on ne dévoile rien et on réessaie
