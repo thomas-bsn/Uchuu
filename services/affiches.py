@@ -537,16 +537,21 @@ def bandeau(kind: str, title: str, subtitle: str) -> Drawing:
 GIFT_H = 320
 
 
-def _gift_words(name: str, soft, glow) -> Image.Image:
+GIFT_INTRO = "Tu offres un cadeau à"
+SIGNUP_INTRO = "Inscris-toi au"
+
+
+def _gift_words(name: str, intro: str, soft, glow) -> Image.Image:
     words = Image.new("RGBA", (W, GIFT_H))
-    _text(words, (28, 74), "Tu offres un cadeau à", _font(48), soft)
+    _text(words, (28, 74), intro, _font(48), soft)
     name = lisible(name)
-    _text(words, (26, 196), name, _fit(name, 150, 380), glow=glow)
+    font = _fit(name, 150, 380)
+    _text(words, (26, min(196, 92 + .8 * font.size)), name, font, glow=glow)  # un nom long, donc petit, reste au-dessus du décor
     return words
 
 
-def cadeau_santa(name: str) -> Drawing:
-    """MP du tirage : la neige tombe et le cadeau gigote."""
+def cadeau_santa(name: str, intro: str = GIFT_INTRO) -> Drawing:
+    """Tirage et inscriptions : la neige tombe et le cadeau gigote."""
     base = _blend(W, GIFT_H, (206, 38, 50), (96, 10, 24))
     _halo(base, 500, 150, 260, (255, 170, 110), .5)
     snow = Image.new("L", (W * 2, GIFT_H * 2))
@@ -556,7 +561,7 @@ def cadeau_santa(name: str) -> Drawing:
     base.paste((244, 248, 255), (0, 0), snow.resize((W, GIFT_H), Image.LANCZOS))
     for x, y, size in ((410, 220, 130), (594, 232, 118)):
         _stick(base, _emoji("sapin", size), x, y)
-    words = _gift_words(name, (255, 222, 200), (255, 120, 60))
+    words = _gift_words(name, intro, (255, 222, 200), (255, 120, 60))
 
     rng = random.Random(5)
     flakes = [(rng.random(), rng.random(), rng.choice((1, 1, 2)), rng.uniform(1.5, 4.5), rng.random()) for _ in range(80)]
@@ -620,8 +625,8 @@ def _swing(im: Image.Image, sprite: Image.Image, x: float, cord: int, angle: flo
     im.paste(canvas, (int(x - reach), -reach), canvas)
 
 
-def cadeau_aid(name: str) -> Drawing:
-    """MP du tirage : nuit verte, croissant, lanternes qui se balancent et étoiles qui scintillent."""
+def cadeau_aid(name: str, intro: str = GIFT_INTRO) -> Drawing:
+    """Tirage et inscriptions : nuit verte, croissant, lanternes qui se balancent et étoiles qui scintillent."""
     base = _blend(W, GIFT_H, (4, 46, 48), (14, 116, 88))
     k = 3
     pattern = Image.new("L", (W * k, GIFT_H * k))  # étoiles à huit branches, à peine visibles
@@ -659,7 +664,7 @@ def cadeau_aid(name: str) -> Drawing:
         minaret(x, y)
     draw.rectangle((0, 300 * k, W * k, GIFT_H * k), fill=255)
     base.paste((2, 30, 34), (0, 0), city.resize((W, GIFT_H), Image.LANCZOS))
-    words = _gift_words(name, (255, 230, 170), (240, 170, 50))
+    words = _gift_words(name, intro, (255, 230, 170), (240, 170, 50))
     big, little = _lantern(62), _lantern(44)
 
     rng = random.Random(12)

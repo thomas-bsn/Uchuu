@@ -433,12 +433,55 @@ function exchangeMessage(kind, page, draw) {
     el("p", { className: "muted", textContent: `En MP, de la part du bot. Participants de ${draw.name}.` }), send];
 }
 
+const DURATIONS = [[1, "1 heure"], [6, "6 heures"], [12, "12 heures"], [24, "24 heures"], [48, "2 jours"], [72, "3 jours"], [168, "7 jours"]];
+
+function exchangeSignup(kind, page, guildId, channels) {
+  const { signup } = page;
+  const url = `/api/exchanges/${kind}/${guildId}/inscription`;
+  const count = signup && plural(signup.people.length, "inscrit");
+  const names = signup && signup.people.map((p) => p.name).join(", ");
+  if (signup?.open) {
+    const end = new Date(signup.ends_at * 1000).toLocaleString("fr-FR", { weekday: "long", hour: "2-digit", minute: "2-digit" });
+    const close = el("button", { type: "button", className: "btn primary", textContent: "Fermer maintenant" });
+    close.addEventListener("click", async () => {
+      const text = "Plus personne ne pourra s'inscrire ni se retirer. Les inscrits seront cochés pour le tirage, que tu lances quand tu veux.";
+      if (await ask({ title: "Fermer les inscriptions ?", text, yes: "Fermer" })) act(close, "Inscriptions fermées.", "POST", `${url}/close`);
+    });
+    return [el("div", { className: "title" }, cardTitle("people", `Inscriptions : ${signup.name}`), el("span", { className: "badge on", textContent: "Ouvertes" })),
+      el("p", {}, el("strong", { textContent: count }), names ? ` : ${names}` : ""),
+      el("p", { className: "muted", textContent: `Se ferment ${end}${signup.channel ? `, dans #${signup.channel}` : ""}. Le tirage se fait ensuite, ici.` }), close];
+  }
+  const channel = el("select", { name: "channel", required: true });
+  fillSelect(channel, channels.map((c) => ({ id: c.id, name: `#${c.name}` })), "", "Choisir…");
+  const hours = el("select", { name: "hours" }, ...DURATIONS.map(([value, textContent]) => el("option", { value, textContent, selected: value === 24 })));
+  const form = el("form", { className: "fields" },
+    el("div", { className: "split" },
+      el("div", { className: "fields" }, field("Nom", { name: "name", required: true, maxLength: 60, value: page.next_name, autocomplete: "off" }),
+        el("label", {}, "Salon", channel), el("label", {}, "Durée", hours)),
+      field("Message", { name: "text", maxLength: 500, rows: 5, value: page.signup_text }, "textarea")),
+    el("button", { className: "btn primary", textContent: "Poster les inscriptions" }));
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const body = { name: form.elements.name.value, channel_id: channel.value, hours: Number(hours.value), text: form.elements.text.value };
+    const card = $("exchange-signup");
+    delete card.dataset.dirty;
+    if (!await act(event.submitter, "Message d'inscription posté.", "POST", url, body)) card.dataset.dirty = "1";
+  });
+  const title = cardTitle("people", "Inscriptions");
+  if (!signup) return [title, el("p", { className: "muted", textContent: "Le bot poste un message avec « Je participe » et « Je me retire », puis le ferme tout seul." }), form];
+  return [title, el("p", {}, el("strong", { textContent: `Fermées, ${count}` }), names ? ` : ${names}. Ils sont cochés dans le tirage, plus bas.` : "."),
+    el("details", {}, el("summary", { textContent: "Poster un nouveau message" }), form)];
+}
+
 function exchangeDraw(kind, page, guildId, people) {
   const form = $("exchange-draw");
-  const chosen = checklist("Participants", people);
+  const signed = page.signup?.people.map((p) => p.id) ?? [];
+  const gone = signed.filter((id) => !people.some((p) => p.id === id)).length;
+  const chosen = checklist("Participants", people, (person) => signed.includes(person.id));
+  const latest = Object.keys(EXCHANGES).map((key) => page.avoidable.find((d) => d.kind === key)?.id); // le dernier de chaque échange
   const avoid = checklist("Ne pas refaire les binômes de", page.avoidable.map((d) => ({ id: d.id, name: d.name,
-    note: d.known < d.total ? `${d.known} binômes connus sur ${d.total}` : "", latest: d.kind === kind })),
-  (item) => item.id === page.avoidable.find((d) => d.kind === kind)?.id);
+    note: d.known < d.total ? `${d.known} binômes connus sur ${d.total}` : "" })),
+  (item) => latest.includes(item.id));
   const url = el("input", { type: "url", placeholder: "https://discord.com/channels/…", autocomplete: "off" });
   const emoji = el("input", { value: page.emoji, maxLength: 100, autocomplete: "off" });
   const load = el("button", { type: "button", className: "btn", textContent: "Cocher les inscrits" });
@@ -469,9 +512,11 @@ function exchangeDraw(kind, page, guildId, people) {
   return [cardTitle("plus", "Nouveau tirage"),
     el("div", { className: "split" },
       el("div", { className: "fields" },
-        el("div", { className: "signups" }, el("label", {}, "Lien du message d'inscription", url), el("label", {}, "Emoji", emoji), load), found, chosen),
+        chosen, ...(gone ? [el("p", { className: "muted", textContent: `${plural(gone, "inscrit")} parti${gone > 1 ? "s" : ""} du serveur.` })] : []),
+        el("details", {}, el("summary", { textContent: "J'ai fait mon propre message, avec des réactions" }),
+          el("div", { className: "signups" }, el("label", {}, "Lien du message", url), el("label", {}, "Emoji", emoji), load, found))),
       el("div", { className: "fields" },
-        field("Nom", { name: "name", required: true, maxLength: 60, value: page.next_name, autocomplete: "off" }),
+        field("Nom", { name: "name", required: true, maxLength: 60, value: page.signup?.name ?? page.next_name, autocomplete: "off" }),
         ...infoFields({ budget: "libre, même une chaussette.", delivery: "en main propre ou par la poste." }),
         ...(page.avoidable.length ? [avoid] : []))),
     el("button", { className: "btn primary", textContent: "Tirer au sort" })];
@@ -535,6 +580,7 @@ function exchangeAdd(kind, guildId, people) {
 }
 
 const EXCHANGE_TESTS = [
+  ["inscription", "Inscriptions", "Le message avec ses boutons, qui marchent. « Fermer maintenant », dans Discord, montre la fin.", "Poster", "channel"],
   ["tirage", "Tirage", "Le MP avec l'affiche. La personne à qui offrir est inventée.", "Envoyer", "person"],
   ["infos", "Infos du cadeau", "Budget, livraison et date du tirage en cours, ou les textes de départ.", "Envoyer", "person"],
   ["rappel", "Rappel", "L'échange approche, pense à ton cadeau.", "Envoyer", "person"],
@@ -553,6 +599,7 @@ function exchangeTests(kind, guildId, people, channels) {
   return forms;
 }
 
+const historyView = {}; // historique affiché, par échange
 const guildMembers = {}; // une seule lecture par serveur : la liste bouge peu
 async function renderExchange() {
   clearTimeout(exchangeTimer);
@@ -574,12 +621,18 @@ async function renderExchange() {
   } catch (error) {
     return notify(error.message, true);
   }
+  if (page.signup?.people.some((s) => !people.some((p) => p.id === s.id))) { // arrivé depuis, ou reparti
+    people = await call("GET", `/api/guilds/${guild.id}/members`).catch(() => people);
+  }
   guildMembers[guild.id] = [people, { channels }];
   if (exchangeKind() !== kind || $("exchange-guild").value !== guild.id) return; // page changée pendant la requête
 
   const current = page.draws.find((d) => d.id === page.current);
-  const reachable = current ?? page.draws.find((d) => d.status === "closed" && !d.manual);
-  const past = page.draws.filter((d) => d !== current);
+  const reachable = current ?? page.draws.find((d) => d.kind === kind && d.status === "closed" && !d.manual);
+  const view = historyView[kind] ?? kind;
+  const seen = page.draws.filter((d) => view === "all" || d.kind === view);
+  const past = seen.filter((d) => d.status !== "open");
+  const running = seen.filter((d) => d.status === "open").map((d) => d.name);
   const here = `${kind}/${guild.id}`;
   keep($("exchange-now"), [here, page.sending, page.report, current], () => exchangeNow(kind, page, current));
   $("exchange-infos").hidden = !current;
@@ -589,17 +642,23 @@ async function renderExchange() {
     keep($("exchange-message"), [reachable.id, infoKey(reachable), reachable.people.map((p) => [p.id, p.known])],
       () => exchangeMessage(kind, page, reachable), `${reachable.id}`);
   }
-  $("exchange-draw").hidden = Boolean(current);
-  if (!current) keep($("exchange-draw"), [here, page.next_name, page.avoidable], () => exchangeDraw(kind, page, guild.id, people), here);
+  const { signup } = page;
+  $("exchange-signup").hidden = Boolean(current);
+  if (!current) keep($("exchange-signup"), [here, page.next_name, signup], () => exchangeSignup(kind, page, guild.id, channels), `${here}/${signup?.open}`);
+  $("exchange-draw").hidden = Boolean(current || signup?.open);
+  if (!$("exchange-draw").hidden) keep($("exchange-draw"), [here, page.next_name, page.avoidable, signup, people.length], () => exchangeDraw(kind, page, guild.id, people), here);
   const opened = [...document.querySelectorAll("#exchange-history details[open]")].map((node) => node.dataset.id);
-  keep($("exchange-history"), [here, past], () => (past.length ? past.map((draw) => {
+  $("exchange-view").replaceChildren(...Object.entries({ ...EXCHANGES, all: "Les deux" }).map(([value, textContent]) => el("option", { value, textContent, selected: value === view })));
+  keep($("exchange-history"), [here, view, past, running], () => [...(running.length ? [el("p", { className: "muted", textContent:
+    `En cours : ${running.join(" et ")}. Qui a offert à qui sera visible après la clôture.` })] : []), ...(past.length ? past.map((draw) => {
     const node = pastDraw(draw);
     node.open = opened.includes(node.dataset.id);
     return node;
-  }) : [el("p", { className: "empty", textContent: "Les tirages clôturés arriveront ici." })]), here);
+  }) : [el("p", { className: "empty", textContent: "Les tirages clôturés arriveront ici." })])], `${here}/${view}`);
+  document.querySelector("#exchange-add summary").textContent = `Ajouter un ancien ${EXCHANGES[kind]}`;
   keep(document.querySelector("#exchange-add form"), [here], () => exchangeAdd(kind, guild.id, people), here);
   keep($("exchange-tests"), [here], () => exchangeTests(kind, guild.id, people, channels));
-  if (page.sending) exchangeTimer = setTimeout(renderExchange, 2000);
+  if (page.sending || signup?.open) exchangeTimer = setTimeout(renderExchange, page.sending ? 2000 : 15000);
 }
 const infoKey = (draw) => ["name", ...INFOS.map(([name]) => name)].map((name) => draw[name]);
 
@@ -851,6 +910,10 @@ function route() {
 const toggle = (input, name, path) => act(input, `${name} ${input.checked ? "activé" : "coupé"}.`, "PUT", path, { enabled: input.checked });
 $("troll-enabled").addEventListener("change", ({ target }) => toggle(target, "Mode troll", "/api/troll"));
 $("exchange-enabled").addEventListener("change", ({ target }) => toggle(target, EXCHANGES[exchangeKind()], `/api/exchanges/${exchangeKind()}`));
+$("exchange-view").addEventListener("change", ({ target }) => {
+  historyView[exchangeKind()] = target.value;
+  renderExchange();
+});
 $("exchange-guild").addEventListener("change", ({ target }) => {
   exchangeGuild[exchangeKind()] = target.value;
   renderExchange();
@@ -887,7 +950,7 @@ $("shameless-form").addEventListener("submit", async (event) => {
   delete form.dataset.dirty;
   renderShameless();
 });
-for (const node of [...["exchange-infos", "exchange-message", "exchange-draw", "exchange-history"].map($), document.querySelector("#exchange-add form")]) {
+for (const node of [...["exchange-infos", "exchange-message", "exchange-signup", "exchange-draw", "exchange-history"].map($), document.querySelector("#exchange-add form")]) {
   node.addEventListener("input", () => { node.dataset.dirty = "1"; });
 }
 $("search").addEventListener("input", () => state && renderJournal());

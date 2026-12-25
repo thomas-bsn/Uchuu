@@ -94,7 +94,7 @@ def test_member(guild, form: EssaiForm):
 # BULLETINS
 # =========================
 
-class _FinishButton(discord.ui.Button):
+class FinishButton(discord.ui.Button):
     def __init__(self, label: str, test_id: str, on_click):
         super().__init__(label=label, style=discord.ButtonStyle.secondary, custom_id=f"{test_id}:fin")
         self._on_click = on_click
@@ -144,7 +144,7 @@ async def _run_vote(bot, settings, form: EssaiForm) -> str:
 
     view = BulletinDeVote(game_id=test_id, players=players, on_submit=submit)
     view.timeout = VIEW_SECONDS
-    view.add_item(_FinishButton("Clore maintenant", test_id, close))
+    view.add_item(FinishButton("Clore maintenant", test_id, close))
     await channel.send(**marked(await bulletin_message(GAME, view)))
     return f"Bulletin posté dans #{channel.name}. Vote dans Discord, puis clique sur « Clore maintenant »."
 
@@ -179,7 +179,7 @@ async def _run_pronostics(bot, settings, form: EssaiForm) -> str:
 
     view = PronosticsView(composition, on_submit=submit, key=test_id)
     view.timeout = VIEW_SECONDS
-    view.add_item(_FinishButton("Voir les bonnes réponses", test_id, finish))
+    view.add_item(FinishButton("Voir les bonnes réponses", test_id, finish))
     await channel.send(**marked(await pronostics_message(composition, view)))
     return f"Bulletin posté dans #{channel.name}. Pronostique, puis clique sur « Voir les bonnes réponses »."
 

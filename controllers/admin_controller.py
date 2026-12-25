@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from controllers.shameless_controller import require_bot_ready, run_on_bot_loop
 from services.exchange_tests import TESTS as EXCHANGE_TESTS
-from services.exchanges import KINDS, Draw, ExchangeError, Participant, check_pairs, info_message, read_signups
+from services.exchanges import KINDS, MAX_SIGNUP_HOURS, SIGNUP_HOURS, SIGNUP_TEXT, Draw, ExchangeError, Participant, Signup, check_pairs, info_message, read_signups
 from services.shameless_health import read_health
 from services.shameless_liaison import NEW_CODE, LiaisonError, exchange_code
 from services.shameless_tests import TESTS, EssaiError, EssaiForm
@@ -342,6 +342,13 @@ class Signups(BaseModel):
     emoji: str = Field(min_length=1, max_length=100)
 
 
+class NewSignup(BaseModel):
+    channel_id: int
+    name: str = Field(min_length=1, max_length=60, pattern=r"\S")
+    hours: int = Field(default=SIGNUP_HOURS, ge=1, le=MAX_SIGNUP_HOURS)
+    text: str = Field(default=SIGNUP_TEXT, max_length=500)
+
+
 class Infos(BaseModel):
     name: str = Field(min_length=1, max_length=60, pattern=r"\S")
     budget: str = LINE
@@ -417,6 +424,12 @@ def show_draw(store, draw: Draw) -> dict:
     }
 
 
+def show_signup(store, guild, signup: Signup) -> dict:
+    channel = next((c.name for c in guild.text_channels if c.id == signup.channel_id), None)
+    return {"name": signup.name, "open": not signup.closed, "ends_at": signup.ends_at, "channel": channel,
+            "people": [{"id": str(p.id), "name": p.name} for p in store.signup_people(signup.id)]}
+
+
 @api.get("/exchanges/{kind}/{guild_id}")
 async def get_exchange(request: Request, kind: str, guild_id: int):
     guild = find_guild(request, guild_id)
@@ -425,14 +438,17 @@ async def get_exchange(request: Request, kind: str, guild_id: int):
     def read():
         draws = [show_draw(cog.store, d) for d in cog.store.draws(guild.id)]
         latest = cog.store.latest(kind, guild.id)
+        signup = cog.store.pending_signup(kind, guild.id)
         return {
+            "signup": show_signup(cog.store, guild, signup) if signup else None,
+            "signup_text": SIGNUP_TEXT,
             "enabled": cog.store.is_enabled(kind),
             "emoji": cog.kind.emoji,
             "sending": cog.is_sending(guild.id),
             "report": cog.reports.get(guild.id),
             "current": latest.id if latest and latest.status == "open" else None,
             "infos_preview": info_message(cog.kind, latest)["embed"].description if latest else "",
-            "draws": [d for d in draws if d["kind"] == kind],
+            "draws": draws,  # des deux échanges : l'historique montre l'un, l'autre ou les deux
             # Un ancien Secret Santa peut servir à éviter des binômes au Secret Aid, et l'inverse
             "avoidable": [{"id": d["id"], "name": d["name"], "kind": d["kind"], "known": sum(p["known"] for p in d["people"]), "total": len(d["people"])}
                           for d in draws if d["status"] != "cancelled"],
@@ -451,6 +467,25 @@ async def get_signups(request: Request, kind: str, guild_id: int, body: Signups)
     exchange_cog(request.app.state.bot, kind)
     participants, skipped = await on_exchange(request, read_signups(find_guild(request, guild_id), body.message_url, body.emoji))
     return {"ids": [str(p.id) for p in participants], "skipped": skipped}
+
+
+@api.post("/exchanges/{kind}/{guild_id}/inscription", status_code=204)
+async def open_signup(request: Request, kind: str, guild_id: int, body: NewSignup):
+    guild, cog = find_guild(request, guild_id), exchange_cog(request.app.state.bot, kind)
+    channel = next((c for c in guild.text_channels if c.id == body.channel_id), None)
+    if channel is None:
+        raise HTTPException(status_code=409, detail="Ce salon n'existe plus. Recharge la page.")
+    await check_can_send(cog, guild.id)
+    await on_exchange(request, cog.open_signup(guild, channel, body.name.strip(), body.hours, body.text.strip()))
+
+
+@api.post("/exchanges/{kind}/{guild_id}/inscription/close", status_code=204)
+async def close_signup(request: Request, kind: str, guild_id: int):
+    guild, cog = find_guild(request, guild_id), exchange_cog(request.app.state.bot, kind)
+    signup = await asyncio.to_thread(cog.store.pending_signup, kind, guild.id)
+    if signup is None:
+        raise HTTPException(status_code=409, detail="Ces inscriptions sont déjà fermées.")
+    await on_exchange(request, cog.close_signup(signup))
 
 
 @api.post("/exchanges/{kind}/{guild_id}/draws", status_code=202)

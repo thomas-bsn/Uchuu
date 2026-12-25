@@ -20,11 +20,16 @@ from typing import Any
 import aiohttp
 import discord
 
-from services.affiches import affiche, cadeau_aid, cadeau_santa
+from services.affiches import SIGNUP_INTRO, affiche, cadeau_aid, cadeau_santa
+from services.shameless_health import PERMISSION_NAMES, POST
 from services.sqlite_store import SqliteStore
 
 MIN_PARTICIPANTS = 2
 MAX_CHOICES = 25  # noms dans un menu Discord
+MAX_NAMES = 40  # inscrits affichés dans le message : un cadre Discord s'arrête à 4096 caractères
+SIGNUP_HOURS = 24
+MAX_SIGNUP_HOURS = 168
+SIGNUP_TEXT = "Chacun offre un cadeau à une personne tirée au sort, et personne ne sait qui offre à qui."
 # Pause entre deux MP : discord.py gère les 429, mais l'envoi en rafale de MP à des inconnus
 # est ce qui fait flagger un bot par l'anti-spam de Discord.
 SEND_DELAY_SECONDS = 1.0
@@ -47,7 +52,7 @@ class Kind:
     title: str
     emoji: str  # emoji d'inscription proposé
     colour: int
-    poster: Callable[[str], tuple[bytes, str]]
+    poster: Callable[..., tuple[bytes, str]]
     thanks: str
 
 
@@ -80,6 +85,26 @@ class Draw:
 
 
 @dataclass(frozen=True)
+class Signup:
+    """Un message d'inscription posté par le bot."""
+
+    id: int
+    kind: str
+    guild_id: int
+    channel_id: int
+    message_id: int | None  # None : pas encore posté
+    name: str
+    text: str
+    created_at: float
+    ends_at: float
+    closed: bool
+
+    @property
+    def open(self) -> bool:
+        return not self.closed and time.time() < self.ends_at
+
+
+@dataclass(frozen=True)
 class Person(Participant):
     sent: bool  # a reçu le nom de la personne à qui offrir
     informed: bool  # a reçu les infos (budget, livraison, date)
@@ -106,6 +131,44 @@ async def gift_message(kind: Kind, draw_name: str, recipient: str) -> dict[str, 
     text = (f"🎁 **{draw_name}** : tu offres un cadeau à **@{discord.utils.escape_markdown(recipient)}**.\n"
             "🤫 Garde le secret jusqu'à l'échange.")
     return {"content": text, **({"file": file} if file else {})}
+
+
+def check_can_post(guild, channel) -> None:
+    granted = channel.permissions_for(guild.me)
+    if missing := [PERMISSION_NAMES[name] for name in POST if not getattr(granted, name)]:
+        raise ExchangeError(f"Il manque au bot dans #{channel.name} : {', '.join(missing)}.")
+
+
+def signup_view(kind: Kind, key: str, timeout: float | None = None) -> discord.ui.View:
+    view = discord.ui.View(timeout=timeout)
+    view.add_item(discord.ui.Button(label="Je participe", emoji=kind.emoji, style=discord.ButtonStyle.primary, custom_id=f"{key}:oui"))
+    view.add_item(discord.ui.Button(label="Je me retire", emoji="❌", custom_id=f"{key}:non"))
+    return view
+
+
+def signup_box(kind: Kind, signup: Signup, names: list[str]) -> dict[str, Any]:
+    """Le texte et les boutons, à jour. L'affiche ne change pas : on n'y touche pas en modifiant le message."""
+    count = f"**{len(names)} participant{'s' if len(names) > 1 else ''}**" if names else "**Personne pour l'instant**"
+    shown = ", ".join(discord.utils.escape_markdown(name) for name in names[:MAX_NAMES])
+    listed = count + (f"\n{shown}" if names else "") + (f" … et {len(names) - MAX_NAMES} autres" if len(names) > MAX_NAMES else "")
+    if signup.open:
+        text = f"{signup.text}\n\n⏳ Les inscriptions ferment <t:{int(signup.ends_at)}:R>\n\n{listed}"
+        return {**_box(kind, f"{kind.emoji} {signup.name} : qui participe ?", text), "view": signup_view(kind, f"inscription:{signup.id}")}
+    return {**_box(kind, f"{kind.emoji} {signup.name} : inscriptions fermées", f"🎁 Le tirage arrive en MP.\n\n{listed}"), "view": None}
+
+
+async def signup_message(kind: Kind, signup: Signup) -> dict[str, Any]:
+    file = await affiche(kind.poster, kind.title, SIGNUP_INTRO, alt=f"Inscris-toi au {kind.title}")
+    return {**signup_box(kind, signup, []), **({"file": file} if file else {})}
+
+
+def signup_answer(kind: Kind, signup: Signup, joining: bool, changed: bool) -> str:
+    if not signup.open:
+        return "🔒 Les inscriptions sont fermées."
+    if joining:
+        return (f"{kind.emoji} C'est noté, tu participes au **{signup.name}**. Garde tes MP ouverts : le nom de la personne à qui offrir arrivera là."
+                if changed else "👌 Tu participes déjà.")
+    return "👋 Tu ne participes plus. Tu peux revenir tant que les inscriptions sont ouvertes." if changed else "👌 Tu ne participais pas."
 
 
 def info_message(kind: Kind, draw: Draw) -> dict[str, Any]:
@@ -260,6 +323,7 @@ def draw_pairs(ids: list[int], forbidden: set[tuple[int, int]] = frozenset(), rn
 # PERSISTANCE
 # =========================
 
+_SIGNUP = "id, kind, guild_id, channel_id, message_id, name, text, created_at, ends_at, closed"
 _DRAW = "id, kind, guild_id, name, organizer_id, created_at, status, budget, delivery, date, manual"
 
 
@@ -293,6 +357,29 @@ class ExchangeStore(SqliteStore):
             sent_at      REAL,
             info_sent_at REAL,
             PRIMARY KEY (draw_id, user_id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS exchange_signups (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind       TEXT NOT NULL,
+            guild_id   INTEGER NOT NULL,
+            channel_id INTEGER NOT NULL,
+            message_id INTEGER,
+            name       TEXT NOT NULL,
+            text       TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            ends_at    REAL NOT NULL,
+            closed     INTEGER NOT NULL DEFAULT 0
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS exchange_one_signup ON exchange_signups (kind, guild_id) WHERE NOT closed",
+        """
+        CREATE TABLE IF NOT EXISTS exchange_signup_members (
+            signup_id INTEGER NOT NULL,
+            user_id   INTEGER NOT NULL,
+            name      TEXT NOT NULL,
+            PRIMARY KEY (signup_id, user_id)
         )
         """,
         "CREATE TABLE IF NOT EXISTS exchange_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -427,6 +514,64 @@ class ExchangeStore(SqliteStore):
         with self._conn() as conn:
             return dict(conn.execute(
                 "SELECT user_id, recipient_id FROM exchange_participants WHERE draw_id = ? AND recipient_id IS NOT NULL", (draw_id,)))
+
+    # --- Inscriptions ---
+
+    def open_signup(self, kind: str, guild_id: int, channel_id: int, name: str, text: str, hours: float) -> Signup | None:
+        """None si des inscriptions sont déjà ouvertes."""
+        now = time.time()
+        with self._conn() as conn:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO exchange_signups (kind, guild_id, channel_id, name, text, created_at, ends_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (kind, guild_id, channel_id, name, text, now, now + hours * 3600))
+        return self.signup(cur.lastrowid) if cur.rowcount == 1 else None
+
+    def _signups(self, where: str, args: tuple) -> list[Signup]:
+        with self._conn() as conn:
+            rows = conn.execute(f"SELECT {_SIGNUP} FROM exchange_signups WHERE {where} ORDER BY id DESC", args).fetchall()
+        return [Signup(*row[:-1], bool(row[-1])) for row in rows]
+
+    def signup(self, signup_id: int) -> Signup | None:
+        return next(iter(self._signups("id = ?", (signup_id,))), None)
+
+    def pending_signup(self, kind: str, guild_id: int) -> Signup | None:
+        """Les dernières inscriptions, tant qu'elles n'ont pas servi à un tirage (un tirage annulé les rend)."""
+        signup = next(iter(self._signups("kind = ? AND guild_id = ?", (kind, guild_id))), None)
+        draw = self.latest(kind, guild_id)
+        return None if signup and draw and draw.created_at > signup.created_at else signup
+
+    def expired_signups(self, kind: str) -> list[Signup]:
+        return self._signups("kind = ? AND NOT closed AND ends_at <= ?", (kind, time.time()))
+
+    def set_signup_message(self, signup_id: int, message_id: int) -> None:
+        with self._conn() as conn:
+            conn.execute("UPDATE exchange_signups SET message_id = ? WHERE id = ?", (message_id, signup_id))
+
+    def delete_signup(self, signup_id: int) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM exchange_signups WHERE id = ?", (signup_id,))
+
+    def close_signup(self, signup_id: int) -> bool:
+        with self._conn() as conn:
+            return conn.execute("UPDATE exchange_signups SET closed = 1 WHERE id = ? AND NOT closed", (signup_id,)).rowcount == 1
+
+    def join(self, signup_id: int, user_id: int, name: str) -> bool:
+        with self._conn() as conn:
+            return conn.execute(
+                "INSERT OR IGNORE INTO exchange_signup_members SELECT id, ?, ? FROM exchange_signups WHERE id = ? AND NOT closed AND ends_at > ?",
+                (user_id, name, signup_id, time.time())).rowcount == 1
+
+    def leave(self, signup_id: int, user_id: int) -> bool:
+        with self._conn() as conn:
+            return conn.execute(
+                "DELETE FROM exchange_signup_members WHERE user_id = ? AND signup_id IN"
+                " (SELECT id FROM exchange_signups WHERE id = ? AND NOT closed AND ends_at > ?)",
+                (user_id, signup_id, time.time())).rowcount == 1
+
+    def signup_people(self, signup_id: int) -> list[Participant]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT user_id, name FROM exchange_signup_members WHERE signup_id = ?", (signup_id,)).fetchall()
+        return sorted((Participant(*row) for row in rows), key=lambda p: p.name.casefold())
 
     def _mark(self, column: str, draw_id: int, user_id: int) -> None:
         with self._conn() as conn:

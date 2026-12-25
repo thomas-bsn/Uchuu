@@ -6,6 +6,9 @@ tirage à blanc lit la base, et il ne dit jamais qui offrirait à qui.
 from __future__ import annotations
 
 import asyncio
+import secrets
+import time
+from dataclasses import replace
 
 import discord
 
@@ -14,18 +17,25 @@ from services.exchanges import (
     BUDGET,
     TEST_DRAW_ID,
     TEST_PEOPLE,
+    SIGNUP_TEXT,
     Draw,
     ExchangeError,
+    Signup,
     ask_message,
     cancelled_message,
+    check_can_post,
     draw_pairs,
     gift_message,
     info_message,
     remind_message,
     send_dm,
+    signup_answer,
+    signup_box,
+    signup_message,
+    signup_view,
     thanks_message,
 )
-from services.shameless_tests import EssaiError, EssaiForm, marked, test_member
+from services.shameless_tests import VIEW_SECONDS, EssaiError, EssaiForm, FinishButton, marked, test_member
 
 NOTE = "TEST : aucun tirage n'a eu lieu, rien n'est enregistré."
 
@@ -67,10 +77,59 @@ async def _annulation(cog, guild, form) -> str:
     return await _dm(cog, guild, form, cancelled_message(cog.kind, await _draw(cog, guild)))
 
 
-async def _merci(cog, guild, form) -> str:
+def _channel(guild, form: EssaiForm):
     channel = next((c for c in guild.text_channels if c.id == form.channel_id), None)
     if channel is None:
         raise EssaiError(f"Choisis un salon texte de {guild.name}.")
+    return channel
+
+
+async def _inscription(cog, guild, form) -> str:
+    """Le vrai message, avec de vrais boutons ; les inscrits restent en mémoire."""
+    channel = _channel(guild, form)
+    try:
+        check_can_post(guild, channel)
+    except ExchangeError as error:
+        raise EssaiError(str(error))
+    now, key = time.time(), f"test-{secrets.token_hex(6)}"
+    signup = Signup(0, cog.kind.key, guild.id, channel.id, None, await cog.free_name(guild.id), SIGNUP_TEXT, now, now + VIEW_SECONDS, False)
+    people = {p.id: p.name for p in TEST_PEOPLE}
+    view = signup_view(cog.kind, key, VIEW_SECONDS)
+
+    def shown(state: Signup) -> dict:
+        return marked({**signup_box(cog.kind, state, sorted(people.values(), key=str.casefold)), "view": view if state.open else None}, NOTE)
+
+    def answer(joining: bool):
+        async def callback(interaction: discord.Interaction) -> None:
+            user = interaction.user
+            changed = (user.id in people) != joining
+            if joining:
+                people[user.id] = user.display_name
+            else:
+                people.pop(user.id, None)
+            await interaction.response.edit_message(**shown(signup))
+            await interaction.followup.send(f"{signup_answer(cog.kind, signup, joining, changed)}\n-# {NOTE}", ephemeral=True)
+        return callback
+
+    async def finish(interaction: discord.Interaction) -> None:
+        await interaction.response.edit_message(**shown(replace(signup, closed=True)))
+
+    async def on_timeout() -> None:
+        try:
+            await message.edit(**shown(replace(signup, closed=True)))
+        except discord.HTTPException:
+            pass  # message de test supprimé
+
+    for button, joining in zip(view.children, (True, False)):
+        button.callback = answer(joining)
+    view.add_item(FinishButton("Fermer maintenant", key, finish))
+    view.on_timeout = on_timeout
+    message = await channel.send(**{**await signup_message(cog.kind, signup), **shown(signup)})
+    return f"Posté dans #{channel.name}. Clique sur les boutons, puis sur « Fermer maintenant »."
+
+
+async def _merci(cog, guild, form) -> str:
+    channel = _channel(guild, form)
     await channel.send(**marked(thanks_message(cog.kind), NOTE), allowed_mentions=discord.AllowedMentions.none())
     return f"Posté dans #{channel.name}. Personne n'a été notifié."
 
@@ -92,6 +151,6 @@ async def _blanc(cog, guild, form) -> str:
 
 
 TESTS = {
-    "tirage": _tirage, "infos": _infos, "rappel": _rappel, "question": _question,
+    "inscription": _inscription, "tirage": _tirage, "infos": _infos, "rappel": _rappel, "question": _question,
     "annulation": _annulation, "merci": _merci, "blanc": _blanc,
 }

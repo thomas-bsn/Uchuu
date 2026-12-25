@@ -31,7 +31,7 @@ YEAR = 2026
 
 @pytest.fixture(autouse=True)
 def fast_sending(monkeypatch):
-    async def no_poster(_draw, _name, alt):
+    async def no_poster(_draw, *_words, alt):
         return SimpleNamespace(description=alt)
 
     monkeypatch.setattr(exchanges, "SEND_DELAY_SECONDS", 0)
@@ -855,7 +855,7 @@ async def test_off_and_on_are_restricted(cog):
 def test_commands_registered_on_the_bot_prefix_group(bot):
     group = bot.get_command("santa")
 
-    assert {c.name for c in group.commands} == {"test", "draw", "status", "retry", "info", "remind", "thanks", "ask", "close", "on", "off"}
+    assert {c.name for c in group.commands} == {"signup", "signup-close", "test", "draw", "status", "retry", "info", "remind", "thanks", "ask", "close", "on", "off"}
     assert not bot.tree.get_commands()  # plus aucune slash command
     assert list(bot.get_command("santa draw").clean_params) == ["message_url", "emoji"]
     assert list(bot.get_command("santa test").clean_params) == ["user"]
@@ -883,7 +883,7 @@ async def test_help_lists_secret_santa_and_details_it(bot):
 
     assert "santa" in "\n".join(overview.sent)
     text = "\n".join(detail.sent)
-    for expected in ("santa test", "santa draw <lien_du_message> <emoji>", "santa status",
+    for expected in ("santa test", "santa draw [lien_du_message] [emoji]", "santa signup [heures]", "santa status",
                      "santa retry", "💡 `$$santa draw", "🔑", "✏️"):
         assert expected in text
     assert all(len(chunk) <= 2000 for chunk in overview.sent + detail.sent)
@@ -1051,7 +1051,7 @@ async def test_panel_only_offers_what_makes_sense_now(cog, bot):
     organizer = await open_panel(cog, users)
     other = await open_panel(cog, users, user=users[2])
 
-    assert labels(before.views[0]) == ["Tirage", "Tester les MP", "Désactiver"]
+    assert labels(before.views[0]) == ["Inscriptions", "Tirage", "Tester les MP", "Désactiver"]
     assert "Tirage" not in labels(organizer.views[0]) and "Relancer les échecs" in labels(organizer.views[0])
     assert "2 tirages reçus sur 3" in organizer.texts_in("dm")[0] and users[1].name in organizer.texts_in("dm")[0]
     assert "Relancer les échecs" not in labels(other.views[0])
@@ -1177,3 +1177,174 @@ async def test_a_custom_message_only_reaches_the_chosen_people(cog, bot):
     await cog.send_message(latest(cog), "message", {"content": "Rendez-vous à 20 h"}, {users[1].id})
 
     assert [u.dms[-1] == "Rendez-vous à 20 h" for u in users] == [False, True, False]
+
+
+# =========================
+# INSCRIPTIONS
+# =========================
+
+class SignupChannel:
+    """Salon où le bot poste ; `message` est le texte affiché, `buttons` ceux qui restent."""
+
+    id, name, mention = 3000, "annonces", "<#3000>"
+
+    def __init__(self, denied=(), failure=None):
+        self.denied, self.failure = denied, failure
+        self.embed = self.view = None
+
+    def permissions_for(self, _me):
+        return SimpleNamespace(**{name: name not in self.denied for name in ("view_channel", "send_messages", "embed_links", "attach_files")})
+
+    async def send(self, content=None, *, embed, view, file=None):
+        if self.failure:
+            raise self.failure
+        self.embed, self.view = embed, view
+        return SimpleNamespace(id=4000)
+
+    def get_partial_message(self, message_id):
+        assert message_id == 4000
+        return SimpleNamespace(edit=self.edit)
+
+    async def edit(self, *, embed, view):
+        self.embed, self.view = embed, view
+
+    @property
+    def message(self):
+        return f"{self.embed.title}\n{self.embed.description}"
+
+
+@pytest.fixture
+def board(bot, monkeypatch):
+    channel = SignupChannel()
+    monkeypatch.setattr(bot, "get_channel", lambda channel_id: channel if channel_id == channel.id else None)
+    return channel
+
+
+async def press(bot, channel, user, label, custom_id=None):
+    """Clic sur un bouton : les deux cogs l'entendent. Renvoie les réponses privées."""
+    answers = []
+
+    async def defer():
+        pass
+
+    async def reply(text, ephemeral):
+        assert ephemeral
+        answers.append(text)
+
+    custom_id = custom_id or next(b.custom_id for b in channel.view.children if b.label == label)
+    interaction = SimpleNamespace(user=user, data={"custom_id": custom_id}, response=SimpleNamespace(defer=defer),
+                                  edit_original_response=channel.edit, followup=SimpleNamespace(send=reply))
+    for cog in ("SecretSanta", "SecretAid"):
+        await bot.get_cog(cog).on_interaction(interaction)
+    return answers
+
+
+async def test_people_join_and_leave_then_the_message_closes_by_itself(aid, bot, board, monkeypatch):
+    users = make_users(4)
+    guild = FakeGuild(users)
+    await aid.open_signup(guild, board, "Secret Aid 2027", 24)
+    join = board.view.children[0].custom_id
+
+    for user in users:
+        (answer,) = await press(bot, board, user, "Je participe")  # un seul des deux cogs répond
+        assert "C'est noté" in answer
+    assert "déjà" in (await press(bot, board, users[0], "Je participe"))[0]
+    assert "ne participes plus" in (await press(bot, board, users[3], "Je me retire"))[0]
+    assert "ne participais pas" in (await press(bot, board, users[3], "Je me retire"))[0]
+    assert "**3 participants**" in board.message and "Pseudo3" not in board.message
+
+    await aid.close_expired()
+    assert board.view is not None  # pas encore l'heure
+    later = aid.store.pending_signup("aid", GUILD_ID).ends_at + 1
+    monkeypatch.setattr(exchanges.time, "time", lambda: later)
+    assert "fermées" in (await press(bot, board, users[3], None, join))[0]  # l'heure est passée, la boucle pas encore
+    await aid.close_expired()
+
+    assert "inscriptions fermées" in board.message and "Pseudo2" in board.message and board.view is None
+    signup = aid.store.pending_signup("aid", GUILD_ID)
+    assert signup.closed and [p.id for p in aid.store.signup_people(signup.id)] == [1, 2, 3]
+
+
+async def test_signups_feed_the_draw_command_once(aid, cog, bot, board):
+    users = make_users(4)
+    guild, _url = setup_server(bot, users)
+    ctx = FakeCtx(guild, users[0])
+    ctx.channel = board
+
+    await aid.draw.callback(aid, ctx)
+    assert "aid signup" in ctx.texts[-1]  # rien à tirer
+    await aid.signup.callback(aid, ctx, 48)
+    for user in users:
+        await press(bot, board, user, "Je participe")
+    await aid.draw.callback(aid, ctx)
+    assert "encore ouvertes" in ctx.texts[-1] and not ctx.views
+    with pytest.raises(ExchangeError, match="encore ouvertes"):  # la page /admin passe par là
+        await aid.create_draw(GUILD_ID, "x", [Participant(u.id, u.name) for u in users], [])
+    await aid.signup_close.callback(aid, ctx)
+    del guild.members[4]  # inscrit, puis parti du serveur
+
+    await aid.draw.callback(aid, ctx)
+    assert "3 participants" in ctx.texts_in("dm")[-1] and "1 partis du serveur" in ctx.texts_in("dm")[-1]
+    await ctx.views[-1].confirm.callback(FakeInteraction(guild, users[0]))
+
+    assert len(received(users)) == 3
+    await aid.finish(latest(aid), "closed")
+    assert aid.store.pending_signup("aid", GUILD_ID) is None  # ces inscriptions ont servi
+
+
+async def test_a_cancelled_draw_gives_the_signups_back(cog, bot, board):
+    users = make_users(3)
+    await cog.open_signup(FakeGuild(users), board, "S", 1)
+    for user in users:
+        await press(bot, board, user, "Je participe")
+    await cog.close_signup(cog.store.pending_signup("santa", GUILD_ID))
+    draw = await cog.create_draw(GUILD_ID, "S", cog.store.signup_people(1), [])
+    assert cog.store.pending_signup("santa", GUILD_ID) is None
+
+    await cog.finish(draw, "cancelled")
+
+    assert len(cog.store.signup_people(cog.store.pending_signup("santa", GUILD_ID).id)) == 3
+
+
+async def test_signups_that_cannot_be_posted_leave_nothing(cog, bot, board):
+    guild = FakeGuild(make_users(2))
+    with pytest.raises(ExchangeError, match="Joindre des fichiers"):
+        await cog.open_signup(guild, SignupChannel(denied=("attach_files",)), "S", 24)
+    with pytest.raises(ExchangeError, match="refusé"):
+        await cog.open_signup(guild, SignupChannel(failure=http_error(discord.Forbidden)), "S", 24)
+    with pytest.raises(ExchangeError, match="durée"):
+        await cog.open_signup(guild, board, "S", 0)
+    assert cog.store.pending_signup("santa", GUILD_ID) is None
+
+    await cog.open_signup(guild, board, "S", 24)
+    with pytest.raises(ExchangeError, match="déjà ouvertes"):
+        await cog.open_signup(guild, board, "S", 24)
+
+
+async def test_a_deleted_message_does_not_keep_signups_open(cog, bot, board):
+    await cog.open_signup(FakeGuild(make_users(2)), board, "S", 24)
+
+    async def gone(**_kw):
+        raise discord.NotFound(SimpleNamespace(status=404, reason="x"), "message supprimé")
+
+    board.edit = gone
+    await cog.close_signup(cog.store.pending_signup("santa", GUILD_ID))
+    assert cog.store.pending_signup("santa", GUILD_ID).closed
+
+
+async def test_the_aid_draw_avoids_the_last_santa_too(cog, aid, bot):
+    users = make_users(3)  # un seul autre tirage possible
+    await full_draw(cog, bot, users)
+    guild, url = setup_server(bot, users, emoji="🌙")
+    ctx = FakeCtx(guild, users[0])
+    await aid.draw.callback(aid, ctx, url)
+    await ctx.views[0].confirm.callback(FakeInteraction(guild, users[0]))
+
+    assert f"**Secret Santa {YEAR}**" in ctx.texts_in("dm")[0]
+    assert not set(cog.store.pairs(latest(cog).id).items()) & set(aid.store.pairs(latest(aid).id).items())
+
+
+async def test_a_crowded_signup_message_fits_in_an_embed():
+    signup = exchanges.Signup(1, "santa", 1, 1, 1, "S" * 60, "x" * 500, 0, 9e9, False)
+    embed = exchanges.signup_box(SANTA, signup, ["*" * 32] * 200)["embed"]
+    assert len(embed.description) <= 4096 and "160 autres" in embed.description and len(embed.title) <= 256

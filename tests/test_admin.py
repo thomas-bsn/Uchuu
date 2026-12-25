@@ -453,3 +453,81 @@ async def test_the_dry_run_never_names_a_pair(santa, inbox):
 
     assert "4 participants" in text and not any(f"p{i}" in text for i in (1, 2, 3, 4))
     assert santa.cog.store.pairs((await santa.page())["current"]) == before
+
+
+async def test_signups_from_the_page_until_the_draw(santa, bot, monkeypatch):
+    posted = []
+
+    async def send(**message):
+        posted.append(message)
+        return SimpleNamespace(id=4000)
+
+    granted = SimpleNamespace(view_channel=True, send_messages=True, embed_links=True, attach_files=True)
+    async def edit(**message):
+        posted.append(message)
+
+    channel = SimpleNamespace(id=20, name="annonces", send=send, permissions_for=lambda _me: granted,
+                              get_partial_message=lambda _id: SimpleNamespace(edit=edit))
+    bot.guilds[0].text_channels = [channel]
+    monkeypatch.setattr(bot, "get_channel", lambda _id: channel)
+    url = f"{santa.url}/inscription"
+    body = {"channel_id": "20", "name": "Secret Santa 2027", "hours": 24}
+
+    assert (await santa.admin.post(url, json={**body, "channel_id": "99"})).status_code == 409
+    assert (await santa.admin.post(url, json={**body, "hours": 1000})).status_code == 422
+    assert (await santa.admin.post(url, json=body)).status_code == 204
+    assert posted[0]["embed"].title == "🎅 Secret Santa 2027 : qui participe ?"
+    signup_id = santa.cog.store.pending_signup("santa", santa.guild).id
+    for i in (1, 2, 3):
+        santa.cog.store.join(signup_id, i, f"p{i}")
+
+    signup = (await santa.page())["signup"]
+    assert signup["open"] and signup["channel"] == "annonces" and [p["id"] for p in signup["people"]] == ["1", "2", "3"]
+    assert "encore ouvertes" in (await santa.draw()).json()["detail"]
+
+    assert (await santa.admin.post(f"{url}/close")).status_code == 204
+    assert "fermées" in posted[-1]["embed"].title and posted[-1]["view"] is None
+    assert (await santa.admin.post(f"{url}/close")).status_code == 409
+    assert (await santa.page())["signup"]["open"] is False
+    assert (await santa.draw(user_ids=["1", "2", "3"])).status_code == 202
+    assert (await santa.page())["signup"] is None
+
+
+async def test_each_page_can_show_both_histories_without_open_pairs(santa, admin, bot):
+    aid = Exchange(admin, bot, "aid")
+    await santa.draw()
+
+    (seen,) = (await aid.page())["draws"]
+
+    assert seen["kind"] == "santa" and seen["status"] == "open" and all("offers" not in p for p in seen["people"])
+
+
+async def test_the_signup_test_has_working_buttons_and_saves_nothing(admin, bot, inbox):
+    aid = Exchange(admin, bot, "aid")
+    shown = {}
+
+    async def send(content=None, **message):
+        shown.update(message, content=content)
+        return SimpleNamespace(edit=edit)
+
+    async def edit(**message):
+        shown.update(message)
+
+    granted = SimpleNamespace(view_channel=True, send_messages=True, embed_links=True, attach_files=True)
+    bot.guilds[0].text_channels = [SimpleNamespace(id=20, name="essais", send=send, permissions_for=lambda _me: granted)]
+    assert (await admin.post(f"{aid.url}/tests/inscription", json={"channel_id": "20"})).status_code == 200
+    answers = []
+
+    async def reply(text, ephemeral):
+        answers.append(text)
+
+    click = SimpleNamespace(user=SimpleNamespace(id=77, display_name="Zoé"), response=SimpleNamespace(edit_message=edit), followup=SimpleNamespace(send=reply))
+    yes, no, finish = shown["view"].children
+    await yes.callback(click)
+    assert "Zoé" in shown["embed"].description and "**6 participants**" in shown["embed"].description
+    await no.callback(click)
+    assert "Zoé" not in shown["embed"].description and all("TEST" in a for a in answers)
+    await finish.callback(click)
+
+    assert shown["view"] is None and "fermées" in shown["embed"].title and "TEST" in shown["content"]
+    assert aid.cog.store.pending_signup("aid", aid.guild) is None
