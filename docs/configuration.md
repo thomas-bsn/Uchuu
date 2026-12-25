@@ -32,7 +32,7 @@ IDs Discord (clic droit > *Copier l'identifiant*, mode développeur activé).
 
 ## Page d'administration
 
-`https://<hôte public du bot>/admin` : serveurs (vocaux, envoi de message, Secret Santa, départ), modules, Shameless (liaison, réglages, santé), targets, commandes, journal, préfixe et statut Discord. Connexion avec `WEB_PASSWORD`, valable 30 jours ; changer le mot de passe déconnecte partout. La racine `/` y redirige. À n'ouvrir qu'en HTTPS. Le journal (500 dernières lignes) et le compte des commandes (14 jours, sans auteur ni argument) sont dans `SHAMELESS_DB_PATH`.
+`https://<hôte public du bot>/admin` : serveurs (vocaux, envoi de message, départ), Shameless (liaison, réglages, santé), Secret Santa, Secret Aid (voir `docs/echanges.md`), troll et targets, commandes, journal, préfixe et statut Discord. Connexion avec `WEB_PASSWORD`, valable 30 jours ; changer le mot de passe déconnecte partout. La racine `/` y redirige. À n'ouvrir qu'en HTTPS. Le journal (500 dernières lignes) et le compte des commandes (14 jours, sans auteur ni argument) sont dans `SHAMELESS_DB_PATH`.
 
 ## Shameless
 

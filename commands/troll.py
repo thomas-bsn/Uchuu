@@ -110,8 +110,8 @@ class Troll(commands.Cog, description="😈 Troll"):
     @troll.command(name='list', help="Affiche l'état du mode troll et les targets")
     @commands.is_owner()
     async def show(self, ctx):
-        lines = [f"😈 Mode troll : **{'activé' if self.enabled else 'désactivé'}**"]
-        lines += [f'• {name} : <@{user_id}>' for user_id, name in self.targets.items()] or ['Aucune target.']
+        lines = [f"{'😈' if self.enabled else '😇'} **Mode troll {'activé' if self.enabled else 'coupé'}.**"]
+        lines += [f'🎯 {name} : <@{user_id}>' for user_id, name in self.targets.items()] or ['Aucune target.']
         await ctx.send("\n".join(lines), allowed_mentions=discord.AllowedMentions.none())
 
     @troll.command(name='add', help='Ajoute une target', usage='<membre> [nom]',
@@ -128,7 +128,7 @@ class Troll(commands.Cog, description="😈 Troll"):
     @commands.is_owner()
     async def remove(self, ctx, user: discord.User):
         if not await self.remove_target(user.id):
-            await ctx.send("Cette personne n'est pas une target.")
+            await ctx.send("🤷 Cette personne n'est pas une target.")
             return
         await self.show(ctx)
 

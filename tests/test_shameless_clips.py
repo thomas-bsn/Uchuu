@@ -366,7 +366,7 @@ async def test_a_clip_refused_by_the_api_is_reported_to_its_author(clips, clips_
 
     message = clips_channel.sent[0]["content"]
     assert clips_channel.sent[0]["reply_to"] == 9001
-    assert "413" in message and "Un clip ne dépasse pas 500 Mo." in message
+    assert "refusé" in message and "Un clip ne dépasse pas 500 Mo." in message
     assert fake_api.clips == {}  # rien de stocké
 
 
@@ -394,20 +394,20 @@ async def test_an_api_panne_after_the_replays_is_reported_honestly_to_the_author
     assert len(deposits(fake_api)) >= 2  # au moins un rejeu du même attachmentId
     assert fake_api.clips == {}  # rien de stocké
     content = clips_channel.sent[0]["content"]
-    assert "réessaie" in content
-    # plus de promesse fausse : republier le message créerait un NOUVEAU attachmentId
-    assert "dupliqué" not in content and "republie" not in content
+    assert "n'est pas arrivé" in content and "plus tard" in content
+    assert "503" not in content  # le détail technique reste dans les logs
 
 
 async def test_a_missing_api_configuration_is_reported_instead_of_raising(
-    fake_bot, clips_channel, shameless_settings, fake_api
+    fake_bot, clips_channel, shameless_settings, fake_api, caplog
 ):
     settings = replace(shameless_settings, clips_channel_id=CLIPS, api_url=None, bot_to_api_key=None)
     clips = await load_clips(fake_bot, settings, api=None)
 
     await clips.on_message(clip_message(clips_channel, attachments=[clip_attachment(7001)]))
 
-    assert "SHAMELESS_API_URL" in clips_channel.sent[0]["content"]
+    assert "n'est pas arrivé" in clips_channel.sent[0]["content"]
+    assert "SHAMELESS_API_URL" in caplog.text  # la cause est pour l'hébergeur, pas pour l'auteur
     assert deposits(fake_api) == []
 
 

@@ -21,6 +21,7 @@ import asyncio
 import logging
 from functools import partial
 
+import discord
 from discord.ext import commands
 
 from services.shameless_channels import post
@@ -38,8 +39,9 @@ from services.shameless_pronostics import (
     PronosticChoice,
     PronosticsView,
     composition_of,
-    pronostics_embed,
-    result_embed,
+    confirmation,
+    pronostics_message,
+    results_message,
 )
 from services.shameless_pronostics_store import TITLE_DOFD, TITLE_EQUIPE, TITLES, PronosticsStore
 from shameless_config import ShamelessSettings
@@ -149,7 +151,7 @@ class ShamelessPronostics(commands.Cog):
             try:
                 posted = await post(
                     self.bot, self.settings.pronostics_channel_id, "bulletin de pronostics",
-                    embed=pronostics_embed(composition), view=view,
+                    **await pronostics_message(composition, view),
                 )
             finally:
                 if not posted:  # on libère pour qu'un prochain essai publie
@@ -173,27 +175,27 @@ class ShamelessPronostics(commands.Cog):
 
     async def _submit(self, link: str, interaction, composition: Composition, choice: PronosticChoice) -> None:
         if link != self.settings.link_id:
-            await self._reply(interaction, "Ce bulletin est périmé : le bot est relié à un autre Shameless.")
+            await self._reply(interaction, "🕰️ Ce bulletin est périmé : le bot est relié à un autre Shameless.")
             return
         if not self.enabled:
-            await self._reply(interaction, "Les pronostics sont coupés pour le moment.")
+            await self._reply(interaction, "🔇 Les pronostics sont coupés pour le moment.")
             return
         user_id = str(interaction.user.id)
         if user_id in composition.linked_discord_ids:
             await self._reply(
                 interaction,
-                "Les pronostics sont réservés aux Spectateurs : les Joueurs de la Série ne pronostiquent pas.",
+                "🙅 Les pronostics sont réservés aux Spectateurs : les Joueurs de la Série ne pronostiquent pas.",
             )
             return
         if not choice.is_valid_for(composition):
             await self._reply(
                 interaction,
-                "Choix invalide : la GROSSE MERDE doit être un Joueur de la Série, "
+                "❌ Choix invalide : la GROSSE MERDE doit être un Joueur de la Série, "
                 "et l'équipe gagnante « A » ou « B ».",
             )
             return
         if await asyncio.to_thread(self.store.is_locked, composition.series_id, composition.game_number):
-            await self._reply(interaction, "Cette game est lancée : ses pronostics sont verrouillés.")
+            await self._reply(interaction, "🔒 La game a commencé, les pronostics sont fermés.")
             return
 
         try:
@@ -208,13 +210,13 @@ class ShamelessPronostics(commands.Cog):
         except ShamelessApiError as error:
             if error.is_permanent:
                 # 400/409 : l'API explique déjà pourquoi (Game lancée, Joueur, mauvais numéro)
-                await self._reply(interaction, f"Pronostic refusé par Shameless : {error}")
+                await self._reply(interaction, f"❌ Pronostic refusé par Shameless : {error}")
                 return
             logger.warning("shameless: pronostic de %s non transmis : %s", user_id, error)
-            await self._reply(interaction, "L'API Shameless est injoignable, réessaie dans un instant.")
+            await self._reply(interaction, "📡 Ton pronostic n'est pas parti : Shameless ne répond pas. Réessaie dans une minute.")
             return
 
-        await self._reply(interaction, self._confirmation(choice))
+        await self._reply(interaction, confirmation(composition, choice))
 
     async def _reply(self, interaction, content: str) -> None:
         await interaction.response.send_message(content, ephemeral=True)
@@ -223,16 +225,6 @@ class ShamelessPronostics(commands.Cog):
     def _display_name(interaction) -> str | None:
         user = interaction.user
         return getattr(user, "display_name", None) or getattr(user, "name", None)
-
-    @staticmethod
-    def _confirmation(choice: PronosticChoice) -> str:
-        parts = []
-        if choice.equipe_gagnante:
-            parts.append(f"vainqueur Team {choice.equipe_gagnante}")
-        if choice.dofd_player_id is not None:
-            parts.append("GROSSE MERDE")
-        recap = ", ".join(parts) if parts else "aucun choix (pronostic retiré)"
-        return f"Pronostic enregistré : {recap}."
 
     # =========================
     # ANNONCE DES RÉSULTATS
@@ -250,27 +242,35 @@ class ShamelessPronostics(commands.Cog):
         if not isinstance(result, dict) or link != self.settings.link_id:
             return
 
-        pending = False
-        for title in TITLES:
-            if not self._result_available(title, result):
-                pending = True
-                continue
-            if not await asyncio.to_thread(self.store.claim_result, game_id, title):
-                continue  # déjà annoncé
+        known = [title for title in TITLES if self._result_available(title, result)]
+        new = [title for title in known if await asyncio.to_thread(self.store.claim_result, game_id, title)]
+        if new:
             try:
                 # salon perdu : la réservation reste, sinon la boucle réessaierait chaque minute
-                await post(
-                    self.bot, self.settings.pronostics_channel_id, "résultat des pronostics",
-                    embed=result_embed(title, result, winner=winner),
-                )
+                await self._publish_results(game_id, known, result, winner)
             except BaseException:
-                await asyncio.shield(asyncio.to_thread(self.store.release_result, game_id, title))
+                for title in new:
+                    await asyncio.shield(asyncio.to_thread(self.store.release_result, game_id, title))
                 raise
-        if pending:
+        if len(known) < len(TITLES):
             if series_id is not None:
                 await asyncio.to_thread(self.store.mark_pending, game_id, series_id, result.get("gameNumber"))
         else:
             await asyncio.to_thread(self.store.clear_pending, game_id)
+
+    async def _publish_results(self, game_id: int, titles: list[str], result: dict, winner: str | None) -> None:
+        """Un seul message par Game : publié avec le vainqueur, complété à la clôture du vote."""
+        published = await asyncio.to_thread(self.store.result_message, game_id)
+        channel_id = self.settings.pronostics_channel_id
+        message = await results_message(titles, result, winner or (published and published[1]))
+        if published and (channel := self.bot.get_channel(channel_id)):
+            try:
+                await channel.get_partial_message(published[0]).edit(embed=message["embed"])
+                return
+            except (discord.NotFound, discord.Forbidden):
+                pass  # message supprimé, ou d'un ancien salon : on en publie un nouveau
+        if sent := await post(self.bot, channel_id, "résultat des pronostics", **message):
+            await asyncio.to_thread(self.store.save_result_message, game_id, sent.id, winner)
 
     @staticmethod
     def _result_available(title: str, result: dict) -> bool:

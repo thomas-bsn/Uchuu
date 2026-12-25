@@ -1,0 +1,681 @@
+"""Échanges de cadeaux : `$$santa` et `$$aid`, deux cogs qui ne diffèrent que par leur `Kind`.
+
+La commande seule ouvre le panneau à boutons ; chaque bouton existe aussi en sous-commande. La page
+/admin passe par les mêmes méthodes (section LOGIQUE).
+
+Une commande à préfixe n'a pas de réponse éphémère : tout ce qui n'est pas anodin (liste des
+participants, statut, confirmation, résultats) part en MP à celui qui a lancé la commande, le
+salon ne reçoit qu'un accusé de réception. Aucune réponse, aucun message de salon, aucun log ne
+dit qui offre à qui avant la clôture (voir services/exchanges.py).
+Le tirage passe toujours par une confirmation explicite par bouton.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+import discord
+from discord.ext import commands
+
+import services.exchanges as exchanges
+from services.exchanges import (
+    AID,
+    MIN_PARTICIPANTS,
+    SANTA,
+    DeliveryReport,
+    Draw,
+    ExchangeError,
+    ExchangeStore,
+    Kind,
+    Participant,
+    Person,
+    ask_message,
+    cancelled_message,
+    deliver,
+    draw_pairs,
+    gift_message,
+    info_message,
+    read_signups,
+    remind_message,
+    send_dm,
+    thanks_message,
+)
+from shameless_config import ShamelessSettings
+
+logger = logging.getLogger(__name__)
+
+# Seuls ces comptes peuvent utiliser les commandes. Dans un fichier texte : un ID Discord n'a pas sa place dans du code.
+ORGANIZERS_FILE = Path(__file__).resolve().parent.parent / "include" / "exchange_organizers.txt"
+
+
+def load_organizer_ids(path: Path = ORGANIZERS_FILE) -> frozenset[int]:
+    lines = (line.split("#")[0].strip() for line in path.read_text(encoding="utf-8").splitlines())
+    return frozenset(int(line) for line in lines if line)
+
+
+ORGANIZER_IDS = load_organizer_ids()
+
+CONFIRM_TIMEOUT_SECONDS = 300
+PANEL_TIMEOUT_SECONDS = 1800
+MAX_LISTED = 40  # noms affichés avant « … et N autres » (limite de 2000 caractères par message)
+
+NOT_ORGANIZER = "⛔ Tu n'es pas autorisé à utiliser cette commande."
+NOT_THE_ORGANIZER = "⛔ Seul l'organisateur de ce tirage peut relancer les envois."
+DM_CLOSED_FOR_ORGANIZER = "❌ Je ne peux pas t'écrire en MP, et mes réponses sont privées. Ouvre tes MP et relance la commande."
+NO_DRAW = "🤷 Aucun tirage sur ce serveur."
+
+
+def format_names(names: list[str]) -> str:
+    shown = ", ".join(names[:MAX_LISTED])
+    return shown + (f" … et {len(names) - MAX_LISTED} autres" if len(names) > MAX_LISTED else "")
+
+
+def summary(report: DeliveryReport, retry: str = "") -> str:
+    """Bilan d'un envoi : combien l'ont reçu, et qui ne l'a pas reçu."""
+    text = f"📬 **{report.sent} MP reçus sur {report.total}.**"
+    if report.failed:
+        shown = [f"⚠️ <@{user_id}> ({name}) : {reason.value}" for user_id, name, reason in report.failed[:MAX_LISTED // 2]]
+        more = len(report.failed) - len(shown)
+        text += "\n" + "\n".join(shown + ([f"… et {more} autres"] if more else [])) + (f"\n{retry}" if retry else "")
+    return text
+
+
+class ConfirmView(discord.ui.View):
+    """Bouton de confirmation : seul celui qui a lancé la commande peut cliquer, usage unique.
+    `action()` renvoie le texte final ; une exception inattendue affiche `error_text`."""
+
+    def __init__(self, organizer_id: int, action, confirm_label: str, error_text: str):
+        super().__init__(timeout=CONFIRM_TIMEOUT_SECONDS)
+        self.organizer_id = organizer_id
+        self.action = action
+        self.error_text = error_text
+        self.used = False
+        self.confirm.label = confirm_label
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.organizer_id:
+            await interaction.response.send_message("⛔ Ce bouton ne t'est pas destiné.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Confirmer", style=discord.ButtonStyle.primary)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if self.used:  # double clic
+            await interaction.response.send_message("Déjà en cours.", ephemeral=True)
+            return
+        self.used = True
+        self.stop()
+        await interaction.response.edit_message(content="⏳ En cours…", embed=None, view=None)
+        try:
+            text = await self.action()
+        except ExchangeError as error:
+            text = f"❌ {error}"
+        except Exception:
+            logger.exception("échange : échec inattendu pendant l'action confirmée")
+            text = self.error_text
+        await interaction.edit_original_response(content=text)
+
+    @discord.ui.button(label="Annuler", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.used = True
+        self.stop()
+        await interaction.response.edit_message(content="Annulé. Rien n'a été envoyé.", embed=None, view=None)
+
+
+@dataclass(frozen=True)
+class PanelContext:
+    """Contexte des commandes lancées par un bouton du panneau : toute réponse part en MP."""
+
+    guild: discord.Guild
+    author: discord.Member
+    channel: discord.abc.Messageable  # salon où le panneau a été demandé (message de remerciement)
+    prefix: str
+
+    async def send(self, content: str = None, **kwargs) -> None:
+        await self.author.send(content, **kwargs)
+
+
+class PanelView(discord.ui.View):
+    """Boutons du panneau : chacun lance la sous-commande correspondante."""
+
+    def __init__(self, cog: ExchangeCog, ctx: PanelContext):
+        super().__init__(timeout=PANEL_TIMEOUT_SECONDS)
+        self.cog = cog
+        self.ctx = ctx
+
+    def _button(self, label: str, emoji: str, callback) -> None:
+        button = discord.ui.Button(label=label, emoji=emoji)
+        button.callback = callback
+        self.add_item(button)
+
+    def add(self, label: str, emoji: str, command: commands.Command) -> None:
+        self._button(label, emoji, lambda interaction: self.run(interaction, command))
+
+    def add_modal(self, label: str, emoji: str, modal: type[discord.ui.Modal]) -> None:
+        self._button(label, emoji, lambda interaction: interaction.response.send_modal(modal(self)))
+
+    async def run(self, interaction: discord.Interaction, command: commands.Command, *args) -> None:
+        await interaction.response.defer()
+        try:
+            await command(self.ctx, *args)
+        except Exception:
+            logger.exception("échange : échec inattendu depuis le panneau")
+            await self.ctx.send("❌ Erreur inattendue, voir les logs du bot.")
+        embed, view = await self.cog.panel(self.ctx)
+        await interaction.edit_original_response(embed=embed, view=view)
+        self.stop()
+
+
+class DrawModal(discord.ui.Modal, title="Tirage"):
+    url = discord.ui.TextInput(label="Lien du message d'inscription")
+    emoji = discord.ui.TextInput(label="Emoji d'inscription")
+
+    def __init__(self, panel: PanelView):
+        super().__init__()
+        self.panel = panel
+        self.emoji.default = panel.cog.kind.emoji
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await self.panel.run(interaction, self.panel.cog.draw, self.url.value, self.emoji.value.strip())
+
+
+class RemindModal(discord.ui.Modal, title="Rappel"):
+    days = discord.ui.TextInput(label="Jours avant l'échange", placeholder="13", max_length=3)
+
+    def __init__(self, panel: PanelView):
+        super().__init__()
+        self.panel = panel
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        if not self.days.value.strip().isdecimal():
+            await interaction.response.send_message("❌ Il faut un nombre de jours, par exemple 13.")
+            return
+        await self.panel.run(interaction, self.panel.cog.remind, int(self.days.value))
+
+
+def can_use(ctx) -> bool:
+    """Organisateurs partout ; les participants en MP, pour répondre à `ask`."""
+    return ctx.guild is None or ctx.author.id in ORGANIZER_IDS
+
+
+class ExchangeCog(commands.Cog):
+    """Dans l'aide des commandes, {cmd} et {title} prennent les valeurs du `Kind`."""
+
+    kind: Kind
+
+    def __init__(self, bot, settings: ShamelessSettings):
+        self.bot = bot
+        self.store = ExchangeStore(settings.db_path)
+        self._locks: dict[int, asyncio.Lock] = {}
+        self.reports: dict[int, dict] = {}  # dernier envoi par serveur, pour la page /admin
+        # discord.py a déjà copié les commandes de la classe pour ce cog : l'autre garde les siennes
+        self.group.name = self.kind.key
+        self.group.aliases = [self.kind.title.lower().replace(" ", "-")]
+        self.show_pairs.name = f"{self.kind.key}-pairs"
+        for command in self.walk_commands():
+            command.help = self._fill(command.help)
+            command.extras = {
+                key: [self._fill(v) for v in value] if isinstance(value, list) else self._fill(value)
+                for key, value in command.extras.items()
+            }
+
+    def _fill(self, text: str) -> str:
+        return text.format(cmd=self.kind.key, title=self.kind.title, emoji=self.kind.emoji)
+
+    # =========================
+    # LOGIQUE (commandes et page /admin)
+    # =========================
+
+    def is_sending(self, guild_id: int) -> bool:
+        return guild_id in self._locks and self._locks[guild_id].locked()
+
+    async def _send_all(self, guild_id: int, label: str, select, build, mark=None) -> DeliveryReport:
+        """Un envoi à la fois par serveur. `select()` choisit les personnes une fois son tour venu :
+        deux relances d'affilée n'écrivent donc jamais deux fois à la même."""
+        async with self._locks.setdefault(guild_id, asyncio.Lock()):
+            people = await asyncio.to_thread(select)
+            state = self.reports[guild_id] = {"label": label, "at": time.time(), "total": len(people), "sent": 0, "failed": [], "running": True}
+
+            def progress(report: DeliveryReport) -> None:
+                state.update(sent=report.sent, failed=[{"name": name, "reason": reason.value} for _, name, reason in report.failed])
+
+            try:
+                report = await deliver(people, self.bot.fetch_user, build, mark, progress)
+            finally:
+                state["running"] = False
+        logger.info("%s : %s, %s envoyés, %s en échec", self.kind.title, label, report.sent, len(report.failed))
+        return report
+
+    async def free_name(self, guild_id: int) -> str:
+        """« Secret Aid 2027 », puis « Secret Aid 2027 n°2 » : il y a deux Aïd par an."""
+        taken = {d.name for d in await asyncio.to_thread(self.store.draws, guild_id, self.kind.key) if d.status != "cancelled"}
+        name, number = f"{self.kind.title} {datetime.now().year}", 1
+        while (candidate := name if number == 1 else f"{name} n°{number}") in taken:
+            number += 1
+        return candidate
+
+    async def create_draw(self, guild_id: int, name: str, participants: list[Participant], avoid: list[int], **infos) -> Draw:
+        """Tire et enregistre, sans rien envoyer. `avoid` : les tirages dont aucun binôme ne doit revenir."""
+        def create() -> Draw:
+            forbidden = {pair for draw_id in avoid for pair in self.store.pairs(draw_id).items()}
+            pairs = draw_pairs([p.id for p in participants], forbidden)
+            draw_id = self.store.create(self.kind.key, guild_id, name, participants, pairs, **infos)
+            if draw_id is None:
+                raise ExchangeError("Un tirage est déjà en cours sur ce serveur. Clôture-le ou annule-le d'abord.")
+            return self.store.draw(draw_id)
+
+        return await asyncio.to_thread(create)
+
+    async def send_gifts(self, draw: Draw) -> DeliveryReport:
+        """Envoie son nom à chaque participant qui ne l'a pas encore reçu. Ne tire jamais."""
+        async def build(person: Person):
+            recipient = (await asyncio.to_thread(self.store.pairs, draw.id))[person.id]
+            return await gift_message(self.kind, draw.name, names[recipient])
+
+        names = {p.id: p.name for p in await asyncio.to_thread(self.store.people, draw.id)}
+        return await self._send_all(
+            draw.guild_id, "tirage", lambda: [p for p in self.store.people(draw.id) if p.known and not p.sent],
+            build, lambda user_id: self.store.mark_sent(draw.id, user_id))
+
+    async def send_infos(self, draw: Draw, everyone: bool = False) -> DeliveryReport:
+        """Budget, livraison et date, à ceux qui ne les ont pas reçus (ou à tous, après un changement)."""
+        async def build(_person: Person):
+            return info_message(self.kind, draw)
+
+        return await self._send_all(
+            draw.guild_id, "infos", lambda: [p for p in self.store.people(draw.id) if everyone or not p.informed],
+            build, lambda user_id: self.store.mark_informed(draw.id, user_id))
+
+    async def send_message(self, draw: Draw, label: str, message: dict, user_ids: set[int] | None = None) -> DeliveryReport:
+        """Le même message à tous les participants, ou seulement à `user_ids`."""
+        # shortcut: pas de suivi par personne, relancer récrit à tout le monde ; à suivre en base si on relance souvent
+        async def build(_person: Person):
+            return message
+
+        return await self._send_all(
+            draw.guild_id, label, lambda: [p for p in self.store.people(draw.id) if user_ids is None or p.id in user_ids], build)
+
+    async def send_question(self, draw: Draw, prefix: str) -> DeliveryReport:
+        """« À qui as-tu offert ? », à ceux dont le bot ignore le binôme."""
+        message = ask_message(self.kind, draw, await asyncio.to_thread(self.store.people, draw.id), prefix)
+
+        async def build(_person: Person):
+            return message
+
+        return await self._send_all(
+            draw.guild_id, "question", lambda: [p for p in self.store.people(draw.id) if not p.known], build)
+
+    async def finish(self, draw: Draw, status: str) -> None:
+        if self.is_sending(draw.guild_id):
+            raise ExchangeError("Un envoi est en cours, attends qu'il se termine.")
+        if not await asyncio.to_thread(self.store.finish, draw.id, status):
+            raise ExchangeError("Ce tirage n'est plus en cours.")
+        logger.info("%s : tirage %s (%s)", self.kind.title, "clôturé" if status == "closed" else "annulé", draw.name)
+
+    async def send_cancelled(self, draw: Draw) -> DeliveryReport:
+        """Prévient ceux qui avaient déjà reçu un nom."""
+        async def build(_person: Person):
+            return cancelled_message(self.kind, draw)
+
+        return await self._send_all(draw.guild_id, "annulation", lambda: [p for p in self.store.people(draw.id) if p.sent], build)
+
+    async def answer(self, draw: Draw, giver_id: int, recipient_id: int) -> str:
+        names = {p.id: p.name for p in await asyncio.to_thread(self.store.people, draw.id)}
+        if giver_id not in names or recipient_id not in names:
+            return "🤷 Tu ne participais pas à ce tirage."
+        if giver_id == recipient_id:
+            return "😄 Ça, c'est toi. Choisis la personne à qui tu as offert."
+        if not await asyncio.to_thread(self.store.declare, draw.id, giver_id, recipient_id):
+            return "👌 Pas besoin de me le dire, je le sais déjà."
+        return f"✅ C'est noté : tu as offert à **{names[recipient_id]}**. Merci !"
+
+    # =========================
+    # ENTRÉES DISCORD
+    # =========================
+
+    @commands.Cog.listener()
+    async def on_interaction(self, interaction: discord.Interaction) -> None:
+        """Le menu « À qui as-tu offert ? » : il doit marcher même après un redémarrage du bot."""
+        data = interaction.data or {}
+        prefix, _, draw_id = str(data.get("custom_id")).partition(":")
+        if prefix != "echange" or not draw_id.isdecimal():
+            return
+        draw = await asyncio.to_thread(self.store.draw, int(draw_id))
+        if draw is None or draw.kind != self.kind.key:
+            return  # l'autre échange répond
+        text = await self.answer(draw, interaction.user.id, int(data["values"][0])) if draw.status != "cancelled" else "🚫 Ce tirage a été annulé."
+        await interaction.response.send_message(text, ephemeral=True)
+
+    @staticmethod
+    def _is_admin(ctx) -> bool:
+        return ctx.guild is not None and ctx.author.id in ORGANIZER_IDS
+
+    async def _allowed(self, ctx) -> bool:
+        """Organisateur autorisé ET échange activé ; répond sinon."""
+        if not self._is_admin(ctx):
+            await ctx.send(NOT_ORGANIZER)
+            return False
+        if not await asyncio.to_thread(self.store.is_enabled, self.kind.key):
+            await ctx.send(f"🔒 {self.kind.title} désactivé. `{ctx.prefix}{self.kind.key} on` pour l'activer.")
+            return False
+        return True
+
+    async def _latest(self, ctx) -> Draw | None:
+        """Le tirage dont parle une commande, si l'auteur y a droit ; répond sinon."""
+        if not await self._allowed(ctx):
+            return None
+        draw = await asyncio.to_thread(self.store.latest, self.kind.key, ctx.guild.id)
+        if draw is None:
+            await ctx.send(NO_DRAW)
+        return draw
+
+    async def _private(self, ctx, content: str = None, **kwargs) -> bool:
+        """Envoie en MP à l'auteur de la commande ; accusé de réception dans le salon."""
+        try:
+            await ctx.author.send(content, **kwargs)
+        except discord.HTTPException:
+            await ctx.send(DM_CLOSED_FOR_ORGANIZER)
+            return False
+        if not isinstance(ctx, PanelContext):  # le panneau est déjà en MP
+            await ctx.send("📬 Réponse envoyée en MP.")
+        return True
+
+    async def _confirm(self, ctx, label: str, action, content: str, *, unsure: str = "une partie des MP a pu partir.", **preview) -> None:
+        view = ConfirmView(ctx.author.id, action, label, f"❌ Erreur inattendue : {unsure}")
+        await self._private(ctx, content, view=view, **preview)
+
+    # =========================
+    # COMMANDES
+    # =========================
+
+    @commands.group(
+        name="echange",
+        invoke_without_command=True,
+        help="{title} : le panneau des organisateurs. En MP, `{cmd} <numéro>` dit à qui tu as offert",
+        usage="[numéro]",
+    )
+    @commands.check(can_use)
+    async def group(self, ctx, number: int = None):
+        if number is not None:
+            if ctx.guild is not None:  # la réponse révélerait le binôme à tout le salon
+                raise commands.PrivateMessageOnly()
+            draw = await asyncio.to_thread(self.store.participation, self.kind.key, ctx.author.id)
+            people = await asyncio.to_thread(self.store.people, draw.id) if draw else []
+            if not draw:
+                await ctx.send(f"🤷 Tu ne participes à aucun {self.kind.title}.")
+            elif not 1 <= number <= len(people):
+                await ctx.send(f"❌ Numéro invalide : choisis entre 1 et {len(people)}.")
+            else:
+                await ctx.send(await self.answer(draw, ctx.author.id, people[number - 1].id))
+        elif ctx.guild is None:
+            await ctx.send(f"✉️ En MP : `{ctx.prefix}{self.kind.key} <numéro>`. Le panneau s'ouvre depuis le serveur.")
+        elif not self._is_admin(ctx):
+            await ctx.send(NOT_ORGANIZER)
+        else:
+            embed, view = await self.panel(PanelContext(ctx.guild, ctx.author, ctx.channel, ctx.prefix))
+            await self._private(ctx, embed=embed, view=view)
+
+    def _state(self, draw: Draw, people: list[Person]) -> str:
+        sent = [p for p in people if p.sent]
+        waiting = [p.name for p in people if p.known and not p.sent]
+        lines = ["🔓 Clôturé" if draw.status == "closed" else "🔒 En cours : personne ne peut voir qui offre à qui"]
+        lines.append(f"📬 **{len(sent)} tirages reçus sur {len(people)}**" + (f". Il manque {format_names(waiting)}." if waiting else ""))
+        if unknown := sum(not p.known for p in people):
+            lines.append(f"💬 **{unknown} binômes inconnus** : demande, ou saisis-les sur la page /admin")
+        return "\n".join(lines)
+
+    async def panel(self, ctx: PanelContext) -> tuple[discord.Embed, PanelView]:
+        """L'état de l'échange, et les boutons utiles à ce moment-là."""
+        view = PanelView(self, ctx)
+        embed = discord.Embed(colour=self.kind.colour)
+        if not await asyncio.to_thread(self.store.is_enabled, self.kind.key):
+            view.add("Activer", "🔓", self.on)
+            embed.title, embed.description = f"{self.kind.emoji} {self.kind.title}", "🔒 Désactivé."
+            return embed, view
+
+        draw = await asyncio.to_thread(self.store.latest, self.kind.key, ctx.guild.id)
+        if draw is None or draw.status == "closed":
+            view.add_modal("Tirage", "🎁", DrawModal)
+        view.add("Tester les MP", "✉️", self.test)
+        if draw is None:
+            embed.title, embed.description = f"{self.kind.emoji} {self.kind.title}", "Pas encore de tirage."
+        else:
+            people = await asyncio.to_thread(self.store.people, draw.id)
+            embed.title, embed.description = f"{self.kind.emoji} {draw.name}", self._state(draw, people)
+            if any(p.known and not p.sent for p in people) and draw.status == "open" and draw.organizer_id in (None, ctx.author.id):
+                view.add("Relancer les échecs", "🔁", self.retry)
+            if draw.status == "open":
+                if not all(p.informed for p in people):
+                    view.add("Envoyer les infos", "ℹ️", self.info)
+                view.add_modal("Rappel", "🔔", RemindModal)
+                view.add("Clôturer", "🔓", self.close)
+            else:
+                view.add("Voir qui avait qui", "👀", self.show_pairs)
+            if not all(p.known for p in people):
+                view.add("Demander qui avait qui", "❓", self.ask)
+            view.add("Remercier @everyone", "❤️", self.thanks)
+        view.add("Désactiver", "🔒", self.off)
+        return embed, view
+
+    @group.command(
+        name="test",
+        help="Envoie un MP de test, sans rien tirer",
+        usage="[membre]",
+        extras={
+            "params": "membre : la personne à contacter, toi par défaut",
+            "examples": ["{cmd} test", "{cmd} test @Alice"],
+            "permission": "Organisateur",
+        },
+    )
+    async def test(self, ctx, user: discord.User = None):
+        if not await self._allowed(ctx):
+            return
+        target = user or ctx.author
+        if target.bot:
+            await ctx.send("❌ Un bot ne reçoit pas de MP.")
+            return
+        reason = await send_dm(target, {"content": f"{self.kind.emoji} Test du {self.kind.title} : tes MP marchent. Aucun tirage n'a eu lieu."})
+        if reason is None:
+            await ctx.send(f"✅ {target.mention} a reçu le MP de test.")
+            return
+        text = f"❌ MP de test impossible pour {target.mention} : {reason.value}."
+        if reason is exchanges.FailureReason.DMS_CLOSED:
+            text += "\nÀ changer dans Discord : Paramètres de confidentialité du serveur, « Autoriser les messages privés »."
+        await ctx.send(text)
+
+    @group.command(
+        name="draw",
+        help="Tire au sort parmi les réactions d'un message, après confirmation",
+        usage="<lien_du_message> <emoji>",
+        extras={
+            "params": "le lien du message d'inscription, puis l'emoji d'inscription",
+            "examples": ["{cmd} draw https://discord.com/channels/123/456/789 {emoji}"],
+            "permission": "Organisateur ; le bot doit voir le salon et lire son historique",
+        },
+    )
+    async def draw(self, ctx, message_url: str, emoji: str):
+        if not await self._allowed(ctx):
+            return
+        latest = await asyncio.to_thread(self.store.latest, self.kind.key, ctx.guild.id)
+        if latest and latest.status == "open":
+            await ctx.send(f"⛔ **{latest.name}** est encore en cours. `{ctx.prefix}{self.kind.key} close` pour le clôturer.")
+            return
+        try:
+            participants, skipped = await read_signups(ctx.guild, message_url, emoji)
+        except ExchangeError as error:
+            await ctx.send(f"❌ {error}")
+            return
+        if len(participants) < MIN_PARTICIPANTS:
+            await ctx.send(f"❌ Il faut au moins {MIN_PARTICIPANTS} participants (trouvés : {len(participants)}).")
+            return
+        name = await self.free_name(ctx.guild.id)
+
+        async def run() -> str:
+            draw = await self.create_draw(ctx.guild.id, name, participants, [latest.id] if latest else [], organizer_id=ctx.author.id)
+            return summary(await self.send_gifts(draw), f"À relancer avec `{ctx.prefix}{self.kind.key} retry`.")
+
+        await self._confirm(
+            ctx, "Lancer le tirage", run,
+            f"{self.kind.emoji} **{name} : {len(participants)} participants**"
+            + (f" ({skipped} partis du serveur, ignorés)" if skipped else "")
+            + f"\n{format_names([p.name for p in participants])}\n\n"
+            + (f"♻️ Aucun binôme de **{latest.name}** ne reviendra.\n" if latest else "")
+            + "Les MP partent tout de suite. Personne ne verra qui offre à qui, toi compris.",
+            unsure=f"regarde `{ctx.prefix}{self.kind.key} status`, puis `{ctx.prefix}{self.kind.key} retry` si le tirage est enregistré.",
+        )
+
+    @group.command(name="status", help="Où en est l'échange, sans dire qui offre à qui",
+                   extras={"examples": ["{cmd} status"], "permission": "Organisateur"})
+    async def status(self, ctx):
+        if draw := await self._latest(ctx):
+            people = await asyncio.to_thread(self.store.people, draw.id)
+            await self._private(ctx, embed=discord.Embed(title=f"{self.kind.emoji} {draw.name}", description=self._state(draw, people), colour=self.kind.colour))
+
+    @group.command(name="retry", help="Renvoie seulement les MP en échec, sans nouveau tirage",
+                   extras={"examples": ["{cmd} retry"], "permission": "L'organisateur de ce tirage"})
+    async def retry(self, ctx):
+        if not (draw := await self._latest(ctx)):
+            return
+        if draw.organizer_id not in (None, ctx.author.id):
+            await ctx.send(NOT_THE_ORGANIZER)
+            return
+        if draw.status != "open":
+            await ctx.send("🔓 Ce tirage est clôturé.")
+            return
+        report = await self.send_gifts(draw)
+        if not report.total:
+            await ctx.send("✅ Tout le monde a déjà reçu son tirage.")
+            return
+        await self._private(ctx, summary(report, f"À relancer avec `{ctx.prefix}{self.kind.key} retry`."))
+
+    @group.command(name="info", help="Envoie le budget, la livraison et la date à ceux qui ne les ont pas reçus, après confirmation",
+                   extras={"examples": ["{cmd} info"], "permission": "Organisateur ; il faut un tirage. Les textes se règlent sur la page /admin"})
+    async def info(self, ctx):
+        if not (draw := await self._latest(ctx)):
+            return
+        waiting = [p for p in await asyncio.to_thread(self.store.people, draw.id) if not p.informed]
+        if not waiting:
+            await ctx.send("✅ Tout le monde a déjà reçu les infos.")
+            return
+
+        async def run() -> str:
+            return summary(await self.send_infos(draw), f"À relancer avec `{ctx.prefix}{self.kind.key} info`.")
+
+        await self._confirm(ctx, f"Envoyer à {len(waiting)} personnes", run, "ℹ️ Voici le message :", **info_message(self.kind, draw))
+
+    @group.command(
+        name="remind", help="Rappelle à tous les participants que l'échange approche, après confirmation", usage="<jours>",
+        extras={"params": "jours : combien de jours avant l'échange", "examples": ["{cmd} remind 13"], "permission": "Organisateur ; il faut un tirage"})
+    async def remind(self, ctx, days: int):
+        if not (draw := await self._latest(ctx)):
+            return
+        if days < 0:
+            await ctx.send("❌ Le nombre de jours doit être positif.")
+            return
+        people = await asyncio.to_thread(self.store.people, draw.id)
+
+        async def run() -> str:
+            return summary(await self.send_message(draw, "rappel", remind_message(self.kind, days)))
+
+        await self._confirm(ctx, f"Envoyer à {len(people)} personnes", run,
+                            f"🔔 Rappel pour {format_names([p.name for p in people])} :", **remind_message(self.kind, days))
+
+    @group.command(name="thanks", help="Remercie @everyone dans ce salon, après confirmation",
+                   extras={"examples": ["{cmd} thanks"], "permission": "Organisateur ; le bot doit pouvoir mentionner @everyone"})
+    async def thanks(self, ctx):
+        if not await self._allowed(ctx):
+            return
+
+        async def run() -> str:
+            await ctx.channel.send(**thanks_message(self.kind), allowed_mentions=discord.AllowedMentions(everyone=True))
+            return "✅ Message posté."
+
+        await self._confirm(ctx, "Poster avec @everyone", run, f"❤️ À poster dans {ctx.channel.mention} :",
+                            unsure="vérifie que le bot peut écrire dans ce salon.", embed=thanks_message(self.kind)["embed"])
+
+    @group.command(name="ask", help="Après l'échange, demande à qui ils ont offert à ceux dont le binôme manque",
+                   extras={"examples": ["{cmd} ask"], "permission": "Organisateur ; il faut un tirage"})
+    async def ask(self, ctx):
+        if not (draw := await self._latest(ctx)):
+            return
+        people = await asyncio.to_thread(self.store.people, draw.id)
+        unknown = [p for p in people if not p.known]
+        if not unknown:
+            await ctx.send("✅ Je connais déjà tous les binômes.")
+            return
+
+        async def run() -> str:
+            return summary(await self.send_question(draw, ctx.prefix))
+
+        await self._confirm(ctx, f"Envoyer à {len(unknown)} personnes", run, "❓ Voici la question :",
+                            embed=ask_message(self.kind, draw, people, ctx.prefix)["embed"])
+
+    @group.command(name="close", help="Clôture le tirage après l'échange : les organisateurs peuvent alors voir qui avait qui",
+                   extras={"examples": ["{cmd} close"], "permission": "Organisateur"})
+    async def close(self, ctx):
+        if not (draw := await self._latest(ctx)):
+            return
+        if draw.status == "closed":
+            await ctx.send("🔓 Ce tirage est déjà clôturé.")
+            return
+
+        async def run() -> str:
+            await self.finish(draw, "closed")
+            return f"🔓 **{draw.name}** est clôturé. En MP, `{ctx.prefix}{self.show_pairs.name}` montre qui avait qui."
+
+        await self._confirm(ctx, "Clôturer", run, f"🎁 L'échange **{draw.name}** a eu lieu ? Clôturer rend les binômes visibles, sans retour possible.",
+                            unsure="regarde les logs du bot.")
+
+    @commands.command(name="echange-pairs", hidden=True, help="En MP, organisateurs : qui avait qui au dernier {title} clôturé")
+    @commands.dm_only()
+    async def show_pairs(self, ctx):
+        if ctx.author.id not in ORGANIZER_IDS:
+            await ctx.send(NOT_ORGANIZER)
+            return
+        # Depuis le panneau, le serveur est connu ; en MP, on prend le dernier tirage
+        draw = await asyncio.to_thread(self.store.latest, self.kind.key, ctx.guild.id if ctx.guild else None)
+        if draw is None:
+            await ctx.send("🤷 Aucun tirage enregistré.")
+            return
+        if draw.status != "closed":
+            await ctx.send(f"🔒 **{draw.name}** est encore en cours : je ne montre rien avant sa clôture.")
+            return
+        people = await asyncio.to_thread(self.store.people, draw.id)
+        pairs = await asyncio.to_thread(self.store.pairs, draw.id)
+        names = {p.id: p.name for p in people}
+        lines = [f"🎁 **{names[g]}** a offert à **{names.get(r, 'quelqu’un')}**" for g, r in pairs.items()]
+        if unknown := [p.name for p in people if not p.known]:
+            lines.append(f"❓ Binôme inconnu : {format_names(unknown)}")
+        await ctx.send(embed=discord.Embed(title=f"{self.kind.emoji} {draw.name}", description="\n".join(lines)[:4096], colour=self.kind.colour))
+
+    async def _toggle(self, ctx, enabled: bool, text: str) -> None:
+        if not self._is_admin(ctx):
+            await ctx.send(NOT_ORGANIZER)
+            return
+        await asyncio.to_thread(self.store.set_enabled, self.kind.key, enabled)
+        await ctx.send(text)
+
+    @group.command(name="off", help="Désactive {title}", extras={"examples": ["{cmd} off"], "permission": "Organisateur"})
+    async def off(self, ctx):
+        await self._toggle(ctx, False, f"🔒 {self.kind.title} désactivé. `{ctx.prefix}{self.kind.key} on` pour l'activer.")
+
+    @group.command(name="on", help="Active {title}", extras={"examples": ["{cmd} on"], "permission": "Organisateur"})
+    async def on(self, ctx):
+        await self._toggle(ctx, True, f"🔓 {self.kind.title} activé.")
+
+
+class SecretSanta(ExchangeCog, description="🎅 Secret Santa"):
+    kind = SANTA
+
+
+class SecretAid(ExchangeCog, description="🌙 Secret Aid"):
+    kind = AID
+
+
+async def setup(bot):
+    for cog in (SecretSanta, SecretAid):
+        await bot.add_cog(cog(bot, bot.settings.shameless))

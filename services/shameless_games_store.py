@@ -12,6 +12,7 @@ from services.sqlite_store import SqliteStore
 # Types de messages publiés (clé = series_id / game_id ; lien capitaine : Série, Équipe et Capitaine)
 POST_SERIES_ANNOUNCE = "series_announce"
 POST_GAME_RECAP = "game_recap"
+POST_SERIES_WON = "series_won"
 POST_CAPTAIN_LINK = "captain_link"
 POST_SPECTATOR_LINK = "spectator_link"
 

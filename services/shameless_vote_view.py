@@ -14,14 +14,10 @@ from typing import Any, Awaitable, Callable
 
 import discord
 
+from services.affiches import affiche, carte, grosse_merde
+from services.shameless_payloads import players_of, teams_of
+
 logger = logging.getLogger(__name__)
-
-GOLD = 0xF5B942
-GREEN = 0x57E07A
-
-# Limites Discord des embeds
-FIELD_VALUE_MAX = 1024
-TITLE_MAX = 256
 
 
 def _clip(text: str, limit: int) -> str:
@@ -34,10 +30,6 @@ def _clip(text: str, limit: int) -> str:
 
 def dofd_custom_id(game_id: str | int) -> str:
     return f"vote:dofd:{game_id}"
-
-
-def submit_custom_id(game_id: str | int) -> str:
-    return f"vote:submit:{game_id}"
 
 
 # =========================
@@ -81,61 +73,54 @@ def _game_label(game: dict[str, Any]) -> str:
     return f"Game {number}" if number else "Game"
 
 
+def with_champions(players: list[dict[str, Any]], data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Ajoute le champion joué, lu dans l'event `game_completed` (le contexte de l'API ne le donne pas)."""
+    played = [p for team in teams_of(data).values() for p in players_of(team)]
+    by_id = {str(p["discord_id"]): p.get("champion") for p in played if p.get("discord_id")}
+    by_name = {p.get("name"): p.get("champion") for p in played}
+    return [{**p, "champion": by_id.get(p["discordId"]) or by_name.get(p["prenom"])} for p in players]
+
+
 # =========================
-# EMBEDS
+# MESSAGES
 # =========================
 
-def bulletin_embed(game: dict[str, Any], deadline: float | None = None) -> discord.Embed:
-    """Bulletin : la composition, jamais un décompte."""
-    players = players_of_context(game)
-    embed = discord.Embed(
-        title=_clip(f"🗳️ {_game_label(game)} — GROSSE MERDE", TITLE_MAX),
-        description=(
-            "Choisis la **GROSSE MERDE** dans le menu ci-dessous, puis valide ton bulletin.\n"
-            "Tu peux t'abstenir : ton bulletin reste modifiable."
-        ),
-        color=GOLD,
-    )
-    for key, label in (("teamA", "Team A"), ("teamB", "Team B")):
-        team = game.get(key)
-        if not isinstance(team, list):
-            continue
-        names = "\n".join(
-            str(p.get("prenom") or "Joueur inconnu") for p in team if isinstance(p, dict)
-        ) or "—"
-        embed.add_field(name=label, value=_clip(names, FIELD_VALUE_MAX), inline=True)
+async def bulletin_message(game: dict[str, Any], view: discord.ui.View, deadline: float | None = None) -> dict[str, Any]:
+    """Bulletin : jamais un décompte."""
+    text = "Tu peux changer d'avis jusqu'à la fin du vote."
     if deadline is not None:
-        embed.description += f"\nLe vote se ferme <t:{int(deadline)}:R>."
-    return embed
+        text = f"⏳ Fin du vote <t:{int(deadline)}:R>. Tu peux changer d'avis jusque-là."
+    return await carte("vote", "Qui est LA GROSSE MERDE ?", f"{_game_label(game)}, à toi de voter", text, view)
 
 
-def _titre_line(titre: dict[str, Any]) -> str:
-    """Les gagnants (tous les ex æquo), puis le décompte — lisibles après la clôture."""
-    gagnants = [pid for pid in (titre.get("gagnants") or [])]
-    prenoms = {row.get("playerId"): str(row.get("prenom") or "") for row in (titre.get("decompte") or [])}
-    if not gagnants:
-        return "Aucun vote"
-    names = ", ".join(prenoms.get(pid) or f"Joueur {pid}" for pid in gagnants)
-    return f"**{names}**"
+MEDALS = ("💩", "🥈", "🥉")
 
 
-def decompte_line(titre: dict[str, Any]) -> str:
-    rows = [
-        f"{row.get('prenom') or row.get('playerId')} : {row.get('voix')}"
-        for row in (titre.get("decompte") or [])
-    ]
-    return " · ".join(rows)
+def _tally(rows: list[dict[str, Any]]) -> str:
+    """« 💩 **Jules** 5   🥈 **Inès** 2 » : les ex æquo partagent leur médaille."""
+    votes = sorted({row.get("voix") or 0 for row in rows}, reverse=True)
+    places = {count: MEDALS[i] if i < len(MEDALS) else "▫️" for i, count in enumerate(votes)}
+    return "   ".join(f"{places[row.get('voix') or 0]} **{row.get('prenom') or row.get('playerId')}** {row.get('voix')}" for row in rows)
 
 
-def results_embed(results: dict[str, Any]) -> discord.Embed:
-    """Résultats de clôture : tous les Joueurs à égalité reconnus."""
-    embed = discord.Embed(
-        title=_clip(f"🏆 Résultats des votes — Game {results.get('gameId')}", TITLE_MAX),
-        color=GREEN,
-    )
+async def results_message(results: dict[str, Any], players: list[dict[str, Any]], game_number: int | None = None) -> dict[str, Any]:
+    """Résultats de clôture : tous les Joueurs à égalité sont élus."""
     titre = results.get("dofd") if isinstance(results.get("dofd"), dict) else {}
-    value = "\n".join(filter(None, (_titre_line(titre), decompte_line(titre))))
-    return embed.add_field(name="GROSSE MERDE", value=_clip(value, FIELD_VALUE_MAX), inline=False)
+    rows = titre.get("decompte") or []
+    game = _game_label({"gameNumber": game_number}).lower()
+    names = {row.get("playerId"): str(row.get("prenom") or f"Joueur {row.get('playerId')}") for row in rows}
+    winners = titre.get("gagnants") or []
+    if not winners:
+        return {"content": f"💩 Personne n'a voté : pas de GROSSE MERDE pour la {game}."}
+    elected = " et ".join(names.get(pid, f"Joueur {pid}") for pid in winners)
+    best = max((row.get("voix") or 0 for row in rows), default=0)
+    total = sum(row.get("voix") or 0 for row in rows)
+    champion = next((p.get("champion") for p in players if p.get("playerId") == winners[0]), None)
+    subtitle = f"{best} voix sur {total}, {game}"
+    file = await affiche(grosse_merde, elected, subtitle, champion, alt=f"{elected}, LA GROSSE MERDE de la {game}")
+    if file:
+        return {"file": file, "content": _clip(_tally(rows), 2000)}
+    return {"content": _clip(f"💩 **{elected}**, LA GROSSE MERDE de la {game}\n{_tally(rows)}", 2000)}
 
 
 # =========================
@@ -157,45 +142,29 @@ class _ChoiceSelect(discord.ui.Select):
         await self._on_choice(interaction, list(self.values))
 
 
-class _SubmitButton(discord.ui.Button):
-    def __init__(self, *, custom_id: str, on_click):
-        super().__init__(label="Valider mon bulletin", style=discord.ButtonStyle.primary, custom_id=custom_id)
-        self._on_click = on_click
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        await self._on_click(interaction)
-
-
 class BulletinDeVote(discord.ui.View):
-    """Bulletin GROSSE MERDE d'une Game.
-
-    Le choix est mémorisé par votant jusqu'à « Valider ». Aucun décompte n'est conservé :
-    seul `on_submit` parle à l'API.
-    """
+    """Bulletin GROSSE MERDE d'une Game : le vote part dès le choix, `on_submit` parle à l'API."""
 
     def __init__(self, *, game_id: str, players: list[dict[str, Any]], on_submit: SubmitHandler):
         super().__init__(timeout=None)
         self.game_id = game_id
         self.players = list(players)
         self._on_submit = on_submit
-        self._pending: dict[int, int | None] = {}
-
         self.add_item(
             _ChoiceSelect(
                 custom_id=dofd_custom_id(game_id),
-                placeholder="GROSSE MERDE de la Game",
+                placeholder="💩 Choisis un joueur",
                 options=[
                     discord.SelectOption(label=p["prenom"][:100], value=str(p["playerId"])) for p in self.players
                 ],
                 on_choice=self._choose,
             )
         )
-        self.add_item(_SubmitButton(custom_id=submit_custom_id(game_id), on_click=self.submit))
 
     async def _choose(self, interaction: discord.Interaction, values: list[str]) -> None:
-        self._pending[interaction.user.id] = int(values[0]) if values else None
-        # acquitte la sélection sans bruit ; le bulletin part au clic sur « Valider »
-        await interaction.response.defer(ephemeral=True)
+        await self._on_submit(interaction, int(values[0]) if values else None)
 
-    async def submit(self, interaction: discord.Interaction) -> None:
-        await self._on_submit(interaction, self._pending.pop(interaction.user.id, None))
+
+def vote_confirmation(players: list[dict[str, Any]], dofd_player_id: int | None) -> str:
+    name = next((p["prenom"] for p in players if p["playerId"] == dofd_player_id), None)
+    return f"💩 Vote compté : **{name}**." if name else "🗑️ Vote retiré."

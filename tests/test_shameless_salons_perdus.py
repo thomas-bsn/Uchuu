@@ -9,7 +9,7 @@ from services.shameless_votes_store import GameVoteStore
 from tests.fakes import (
     ANNOUNCE, CLIPS, PRONOSTICS, VOTE, clip_attachment, clip_message, discord_error, game_completed, game_du_bot,
     game_pronostics, game_started, load_clips, load_games, load_links, load_pronostics, load_votes, series_pronostics,
-    spectator_link, teams_formed,
+    said, spectator_link, teams_formed,
 )
 
 GONE = [(discord.NotFound, 404), (discord.Forbidden, 403)]
@@ -148,4 +148,19 @@ async def test_pronostic_results_survive_an_outage(everything, client, post_even
     del channel.send
     await post_event(client, event)
 
-    assert "Vainqueur" in channel.sent[0]["embed"].title
+    assert "vu juste" in said(channel.sent[0])
+
+
+async def test_without_the_right_to_attach_files_the_recap_is_posted_as_text(everything, client, post_event):
+    channel = everything.get_channel(ANNOUNCE)
+    send = channel.send
+
+    async def no_files(content=None, **message):
+        if "file" in message:
+            raise discord_error(discord.Forbidden, 403)
+        return await send(content, **message)
+
+    channel.send = no_files
+    await post_event(client, game_completed("1", series_id="1"))
+
+    assert "Les Chauves" in channel.sent[0]["content"] and "Zed Main" in channel.sent[0]["content"]

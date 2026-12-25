@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import httpx
 import pytest
+import requests
 
 from bot_settings import BotSettings
 from internal_api import create_internal_api
@@ -44,6 +45,16 @@ TEST_ENV = {
     "SHAMELESS_API_URL": "https://api.shameless.example",
     "SHAMELESS_BOT_TO_API_KEY": "test-bot-to-api-key",
 }
+
+
+@pytest.fixture(autouse=True)
+def no_champion_download(monkeypatch, tmp_path):
+    """Les affiches se dessinent pour de vrai, sans portrait : jamais de réseau dans un test."""
+    def offline(*_args, **_kwargs):
+        raise requests.ConnectionError
+
+    monkeypatch.setattr("services.affiches.requests.get", offline)
+    monkeypatch.setattr("services.affiches.CHAMPIONS", tmp_path / "champions")
 
 
 @pytest.fixture

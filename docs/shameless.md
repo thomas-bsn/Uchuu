@@ -202,7 +202,9 @@ Snapshot `game_completed` attendu (stats joueur = contrat Shameless #52) :
 ```
 
 - **Annonce de Série** : au premier `game_started` reçu pour un `series_id` (normalement la Game n°1, mais aussi une Game suivante si celui de la Game 1 a été raté), une seule fois par `series_id`, même si l'API republie avec un autre `event_id` ou après redémarrage.
-- **Récap** : un embed par `game_id` (vainqueur, deux Teams, score de Série, stats fournies, lien web). Lien = `recap_url`, sinon `SHAMELESS_WEB_URL/games/{game_id}`. Tous les champs sont optionnels : ce qui manque n'est pas affiché. Le vote GROSSE MERDE (#15) est proposé dans `SHAMELESS_VOTE_CHANNEL_ID` (section suivante).
+- **Affiches** : l'annonce, le récap et la Série gagnée sont des images dessinées par `services/affiches.py` (portraits des champions pris sur Data Dragon, gardés dans le dossier temporaire). Dessin raté ou trop long (10 s) : l'embed d'avant part à la place. Permission « Joindre des fichiers » absente : le texte alternatif de l'image part à la place.
+- **Série gagnée** : après le récap de la dernière Game, une fois par `series_id`. Un BO1 n'a que son récap.
+- **Récap** : une image par `game_id` (vainqueur, deux Teams, score de Série, stats fournies, lien web). Lien = `recap_url`, sinon `SHAMELESS_WEB_URL/games/{game_id}`. Tous les champs sont optionnels : ce qui manque n'est pas affiché. Le vote GROSSE MERDE (#15) est proposé dans `SHAMELESS_VOTE_CHANNEL_ID` (section suivante).
 - Salon supprimé ou interdit : rien n'est publié, c'est journalisé et la suite de l'event continue. Autre échec de Discord : le webhook répond `500` et le retry republie.
 - **Présences (Spectateurs)** : `game_started` ouvre une fenêtre pour `game_id`, `game_completed` la ferme. Pendant la fenêtre, les comptes humains vus dans **n'importe quel salon vocal du serveur `SHAMELESS_GUILD_ID`** (Team 1, Team 2 ou tout autre vocal ; présents au départ, arrivés ensuite, présents à la fin) sont enregistrés dans SQLite, hors `participant_discord_ids` (à défaut, les `discord_id` des Teams) et hors bots. Les vocaux des autres serveurs sont ignorés. Le bot doit avoir **View Channel** sur tous les vocaux à observer : un salon invisible pour lui n'est pas compté. Un ensemble par Game ; la fenêtre ouverte survit à un redémarrage (et au `on_ready`, les présents sont rattrapés). À la clôture, cet ensemble est transmis à l'API (section suivante).
 
@@ -247,10 +249,10 @@ Lecteur côté bot pour les tests : `ShamelessApiClient.get_series_pronostics` /
 
 ## Vote GROSSE MERDE (`dofd`, `PUT` et `GET /bot/games/{id}/votes`)
 
-Cog `cogs.shameless_votes`. À `game_completed`, le bot lit le contexte de la Game (`GET /bot/games/{id}`) — source de vérité des dix Joueurs, du statut et de `completedAt` — puis propose le bulletin GROSSE MERDE dans `SHAMELESS_VOTE_CHANNEL_ID` (un menu + un bouton « Valider mon bulletin »). Votes coupés ou sans salon : rien n'est proposé, l'event est acquitté. Si le contexte ou Discord est momentanément indisponible, le handler échoue (`500`) et Shameless retente ; une Game inconnue (`404`) est acquittée.
+Cog `cogs.shameless_votes`. À `game_completed`, le bot lit le contexte de la Game (`GET /bot/games/{id}`) — source de vérité des dix Joueurs, du statut et de `completedAt` — puis propose le bulletin GROSSE MERDE dans `SHAMELESS_VOTE_CHANNEL_ID` (un menu : le vote part dès le choix). Votes coupés ou sans salon : rien n'est proposé, l'event est acquitté. Si le contexte ou Discord est momentanément indisponible, le handler échoue (`500`) et Shameless retente ; une Game inconnue (`404`) est acquittée.
 
 - **Éligibilité** : c'est l'API qui décide. Les dix Joueurs de la Game (via leur compte Discord lié) et les Spectateurs transmis à la clôture par #14 peuvent voter ; les autres reçoivent le refus de l'API (`400`), affiché en éphémère au votant. Aucune liste d'éligibilité n'est recopiée côté bot.
-- **Bulletin** : un seul choix, `GROSSE MERDE` (le `dofd` de l'API), facultatif. Le vote et le pronostic MVP n'existent plus (ADR 0023 de Shameless) : un menu MVP encore affiché sur un ancien message répond qu'il n'est plus pris en compte. Chaque validation envoie `PUT /bot/games/{id}/votes` avec `{"votantDiscordId", "dofdPlayerId"}` (`null` retire le bulletin). Un même votant remplace donc son bulletin autant de fois qu'il veut.
+- **Bulletin** : un seul choix, `GROSSE MERDE` (le `dofd` de l'API), facultatif. Le vote et le pronostic MVP n'existent plus (ADR 0023 de Shameless) : un menu MVP encore affiché sur un ancien message répond qu'il n'est plus pris en compte. Chaque choix envoie `PUT /bot/games/{id}/votes` avec `{"votantDiscordId", "dofdPlayerId"}` (`null` retire le bulletin). Un même votant remplace donc son bulletin autant de fois qu'il veut.
 - **Auto-vote** : le bot refuse de désigner le Joueur auquel le votant est lié, avant tout appel ; l'API le refuserait de toute façon (`400`).
 - **Erreurs API** : `400`/`409` (non éligible, Joueur hors de la Game, auto-vote, votes clos, fenêtre à venir…) sont affichés au votant avec le message de l'API. Panne réseau / `5xx` : le votant est invité à réessayer. La clé ne fuit jamais.
 - **Clôture** : à `votesFermentLe` de `GET /bot/games/{id}`, ou, si Shameless ne le donne pas, dix minutes après `completedAt` (`SHAMELESS_VOTE_DURATION_SECONDS`), le bot relit `GET /bot/games/{id}/votes` et annonce les gagnants — **tous** les Joueurs à égalité sont reconnus. Avant la clôture, aucun décompte ni gagnant n'est lu ni affiché (l'API les masque de toute façon).
@@ -298,9 +300,9 @@ docker compose up -d --build
   - **Message Content Intent** (commandes préfixées des autres cogs, messages du salon des clips).
   L'intent `voice_states` (non privilégié) est indispensable.
 - Permissions serveur : **View Channel** sur **tous** les salons vocaux du serveur à observer (Picker et présences Spectateurs).
-- Salon d'annonce (`SHAMELESS_ANNOUNCE_CHANNEL_ID`) : **Send Messages** et **Embed Links**.
+- Salon d'annonce (`SHAMELESS_ANNOUNCE_CHANNEL_ID`) : **Send Messages**, **Embed Links** et **Attach Files** (les affiches) ; pareil pour les votes et les pronostics.
 - Salon des votes (`SHAMELESS_VOTE_CHANNEL_ID`) : **Send Messages** et **Embed Links** (bulletin, puis annonce des résultats).
-- Salon des pronostics (`SHAMELESS_PRONOSTICS_CHANNEL_ID`) : **Send Messages** et **Embed Links** ; le bot y publie un bulletin cliquable (menus d'interaction), il n'a besoin d'aucune permission spéciale pour recevoir les clics.
+- Salon des pronostics (`SHAMELESS_PRONOSTICS_CHANNEL_ID`) : **Send Messages** et **Embed Links** ; le bot y publie un bulletin cliquable (boutons et menu), il n'a besoin d'aucune permission spéciale pour recevoir les clics.
 - Salon des clips (`SHAMELESS_CLIPS_CHANNEL_ID`) : **View Channel**, **Read Message History** et **Send Messages** (la réponse d'erreur à l'auteur) ; le bot doit aussi pouvoir **joindre des fichiers** (Attach Files) s'il doit répondre avec un fichier — ce n'est pas le cas ici.
 
 ## Tests

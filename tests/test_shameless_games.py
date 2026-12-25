@@ -22,6 +22,7 @@ from tests.fakes import (
     join,
     load_games,
     make_event,
+    said,
 )
 
 
@@ -48,8 +49,8 @@ async def test_first_game_start_announces_the_series_once(guild, games, client, 
     assert retry.json()["status"] == "duplicate"
     sent = announce_channel(guild).sent
     assert len(sent) == 1
-    embed = sent[0]["embed"]
-    text = embed.title + (embed.description or "") + "".join(f.name + f.value for f in embed.fields)
+    assert sent[0]["file"].filename == "annonce.gif"
+    text = said(sent[0])
     assert "Les Chauves" in text and "Les Barbus" in text
     assert "A1" in text and "B5" in text
 
@@ -72,7 +73,7 @@ async def test_series_first_seen_at_a_later_game_is_still_announced_once(guild, 
     assert response.json()["status"] == "processed"
     sent = announce_channel(guild).sent
     assert len(sent) == 1
-    assert "Les Chauves" in sent[0]["embed"].title
+    assert "Les Chauves" in said(sent[0])
 
 
 async def test_series_announcement_survives_restart(guild, games, make_client, post_event, shameless_settings):
@@ -89,12 +90,6 @@ async def test_series_announcement_survives_restart(guild, games, make_client, p
 # RÉCAP DE GAME
 # =========================
 
-def embed_text(embed):
-    parts = [embed.title or "", embed.description or "", embed.url or ""]
-    parts += [f.name + "\n" + f.value for f in embed.fields]
-    return "\n".join(parts)
-
-
 async def test_completed_game_posts_one_recap_with_api_stats_and_web_link(guild, games, client, post_event):
     event = game_completed("g-1", series_score={"A": 1, "B": 0})
 
@@ -104,9 +99,9 @@ async def test_completed_game_posts_one_recap_with_api_stats_and_web_link(guild,
     assert retry.json()["status"] == "duplicate"
     sent = announce_channel(guild).sent
     assert len(sent) == 1
-    embed = sent[0]["embed"]
-    text = embed_text(embed)
-    assert embed.url == "https://shameless.example/games/g-1"
+    assert sent[0]["file"].filename == "recap.png"
+    text = said(sent[0])
+    assert sent[0]["view"].children[0].url == "https://shameless.example/games/g-1"
     assert "Victoire" in text and "Les Chauves" in text  # vainqueur = Team A
     assert "1 - 0" in text  # score de Série
     # stats #52 telles que fournies par l'API
@@ -118,7 +113,6 @@ async def test_completed_game_posts_one_recap_with_api_stats_and_web_link(guild,
     assert "88/100" in text
     assert "Feeder" in text and "0/11/4" in text and "12/100" in text
     # pas de vote MVP/DOFD en Phase 1d
-    assert sent[0].get("view") is None
     assert "MVP" not in text and "GROSSE MERDE" not in text
 
 
@@ -130,8 +124,8 @@ async def test_every_completed_game_of_a_series_gets_its_own_recap(guild, games,
 
     sent = announce_channel(guild).sent
     assert len(sent) == 2
-    assert "1 - 1" in embed_text(sent[1]["embed"])
-    assert "Les Barbus" in sent[1]["embed"].title
+    assert "1 - 1" in said(sent[1])
+    assert "Les Barbus" in said(sent[1]).splitlines()[0]
 
 
 async def test_recap_without_optional_fields_still_posts_readable_embed(guild, games, client, post_event):
@@ -145,7 +139,7 @@ async def test_recap_without_optional_fields_still_posts_readable_embed(guild, g
 
     assert response.json()["status"] == "processed"
     embed = announce_channel(guild).sent[0]["embed"]
-    text = embed_text(embed)
+    text = said(announce_channel(guild).sent[0])
     assert "Solo" in text and "Team B" in text
     assert "None" not in text
     # pas de recap_url -> lien construit depuis SHAMELESS_WEB_URL
@@ -173,8 +167,9 @@ async def test_recap_send_failure_lets_shameless_retry(guild, games, client, pos
 
 
 async def test_recap_interrupted_by_timeout_is_posted_exactly_once_on_retry(
-    guild, games, make_client, shameless_settings, post_event
+    guild, games, make_client, shameless_settings, post_event, monkeypatch
 ):
+    monkeypatch.setattr("services.shameless_recap.recap", lambda _data: (b"PNG", "png"))  # dessiner dépasserait 0,05 s
     channel = announce_channel(guild)
     original = channel.send
     hang = {"first": True}
@@ -303,3 +298,14 @@ async def test_people_in_voice_when_bot_comes_back_are_recorded_for_the_open_gam
     await rebooted_games.on_ready()
 
     assert spectators(shameless_settings, "g-1") == ["810"]
+
+
+async def test_the_last_game_of_a_series_also_celebrates_its_winner_once(guild, games, client, post_event):
+    await post_event(client, game_completed("g-1", 1, series_score={"A": 1, "B": 0}))  # BO3 : pas encore gagnée
+    for _ in range(2):  # rejouée par Shameless
+        await post_event(client, game_completed("g-2", 2, series_score={"A": 2, "B": 0}))
+    await post_event(client, game_completed("g-9", 1, series_id="s-9", best_of=1))  # un BO1 n'a que son récap
+
+    files = [m["file"].filename for m in announce_channel(guild).sent]
+    assert files == ["recap.png", "recap.png", "serie_gagnee.gif", "recap.png"]
+    assert "GG Les Chauves" in said(announce_channel(guild).sent[2])

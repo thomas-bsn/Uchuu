@@ -15,7 +15,6 @@ from services.shameless_client import ShamelessApiClient, ShamelessApiError
 from services.shameless_vote_view import (
     BulletinDeVote,
     dofd_custom_id,
-    submit_custom_id,
 )
 from shameless_config import ShamelessSettings
 from tests.fakes import (
@@ -32,7 +31,7 @@ from tests.fakes import (
     iso,
     load_games,
     load_votes,
-    press,
+    said,
     view_of,
 )
 
@@ -65,12 +64,6 @@ def game(fake_api, clock):
 
 def interaction(voter_id: int) -> FakeInteraction:
     return FakeInteraction(user=FakeUser(voter_id))
-
-
-def embed_text(embed):
-    parts = [embed.title or "", embed.description or ""]
-    parts += [f"{f.name}\n{f.value}" for f in embed.fields]
-    return "\n".join(parts)
 
 
 # =========================
@@ -169,11 +162,9 @@ async def test_a_completed_game_proposes_the_bulletin_without_reading_any_result
 
     sent = guild.get_channel(VOTE).sent
     assert len(sent) == 1  # ni annonce ni second bulletin
-    text = embed_text(sent[0]["embed"])
+    text = said(sent[0])
     assert "GROSSE MERDE" in text and "MVP" not in text
-    assert len(view.children) == 2  # un menu et le bouton
-    for player in VOTE_PLAYERS:
-        assert player["prenom"] in text  # les dix Joueurs proposés, aucun décompte
+    assert len(view.children) == 1  # un menu, sans bouton à valider
     assert isinstance(view, BulletinDeVote)
     assert view.game_id == "1"
     assert [option.value for option in component(view, dofd_custom_id(1)).options] == [
@@ -232,10 +223,9 @@ async def test_a_linked_player_votes(
     voter = interaction(101)  # Joueur A1 (playerId 11)
 
     await choose(view, dofd_custom_id(1), voter, ["13"])  # A3
-    await press(view, submit_custom_id(1), voter)
 
     assert fake_api.votes[1]["101"] == {"dofdPlayerId": 13}
-    assert "enregistré" in voter.response.messages[-1]["content"]
+    assert "**A3**" in voter.response.messages[-1]["content"]
     put = next(c for c in fake_api.calls if c.path == "/bot/games/1/votes")
     assert put.method == "PUT"
     assert put.payload == {"votantDiscordId": "101", "dofdPlayerId": 13}
@@ -249,7 +239,6 @@ async def test_a_spectator_reported_by_ticket_14_can_vote(
     voter = interaction(501)
 
     await choose(view, dofd_custom_id(1), voter, ["22"])
-    await press(view, submit_custom_id(1), voter)
 
     assert fake_api.votes[1]["501"] == {"dofdPlayerId": 22}
 
@@ -263,7 +252,6 @@ async def test_a_second_choice_on_a_title_replaces_the_first(
 
     await choose(view, dofd_custom_id(1), voter, ["13"])
     await choose(view, dofd_custom_id(1), voter, ["14"])
-    await press(view, submit_custom_id(1), voter)
 
     assert fake_api.votes[1]["101"] == {"dofdPlayerId": 14}
 
@@ -275,9 +263,8 @@ async def test_voting_for_oneself_is_refused_before_calling_the_api(
     voter = interaction(101)  # A1 = playerId 11
 
     await choose(view, dofd_custom_id(1), voter, ["11"])
-    await press(view, submit_custom_id(1), voter)
 
-    assert "toi-même" in voter.response.messages[-1]["content"]
+    assert "voter pour toi" in voter.response.messages[-1]["content"]
     assert fake_api.votes == {}
     assert all(c.path != "/bot/games/1/votes" for c in fake_api.calls)
 
@@ -289,7 +276,6 @@ async def test_a_non_eligible_voter_is_shown_the_api_refusal(
     voter = interaction(999)  # ni Joueur lié ni Spectateur
 
     await choose(view, dofd_custom_id(1), voter, ["12"])
-    await press(view, submit_custom_id(1), voter)
 
     assert "Seuls les dix Joueurs" in voter.response.messages[-1]["content"]
     assert fake_api.votes == {}
@@ -303,7 +289,6 @@ async def test_a_closed_window_is_shown_to_the_voter(
     voter = interaction(101)
 
     await choose(view, dofd_custom_id(1), voter, ["13"])
-    await press(view, submit_custom_id(1), voter)
 
     assert "clos" in voter.response.messages[-1]["content"]
     assert fake_api.votes == {}
@@ -317,10 +302,9 @@ async def test_a_transient_api_failure_invites_the_voter_to_retry_instead_of_a_r
     voter = interaction(101)
 
     await choose(view, dofd_custom_id(1), voter, ["13"])
-    await press(view, submit_custom_id(1), voter)
 
     message = voter.response.messages[-1]["content"]
-    assert "réessaie" in message
+    assert "Réessaie" in message
     assert "refusé" not in message  # jamais « refusé » pour une panne
     assert fake_api.votes == {}
 
@@ -332,7 +316,6 @@ async def test_a_transient_api_failure_invites_the_voter_to_retry_instead_of_a_r
 async def cast(view, discord_id: int, *, dofd: int):
     voter = interaction(discord_id)
     await choose(view, dofd_custom_id(1), voter, [str(dofd)])
-    await press(view, submit_custom_id(1), voter)
     return voter
 
 
@@ -349,8 +332,9 @@ async def test_all_tied_winners_are_announced_after_the_window(
 
     sent = guild.get_channel(VOTE).sent
     assert len(sent) == 2  # bulletin + annonce
-    text = embed_text(sent[-1]["embed"])
-    assert "A3" in text and "A4" in text  # tous les ex æquo reconnus
+    text = said(sent[-1])
+    assert "A3 et A4" in text and "1 voix sur 2, game 1" not in text  # tous les ex æquo reconnus
+    assert "game 1" in text  # le numéro dans la Série, pas l'identifiant interne
     assert ("GET", "/bot/games/1/votes") in [(c.method, c.path) for c in fake_api.calls]
 
 
@@ -398,7 +382,7 @@ async def test_a_restart_after_the_deadline_closes_the_window_at_boot(
 
     sent = guild.get_channel(VOTE).sent
     assert len(sent) == 2  # bulletin (non republié) + annonce
-    assert "Aucun vote" in embed_text(sent[-1]["embed"])
+    assert "Personne n'a voté" in said(sent[-1])
 
 
 async def test_a_reconnected_bot_closes_a_due_window_without_reposting_the_bulletin(
@@ -420,10 +404,46 @@ async def test_a_reconnected_bot_closes_a_due_window_without_reposting_the_bulle
 async def test_a_retired_mvp_menu_on_an_old_message_answers_without_calling_the_api(fake_bot, shameless_settings, fake_api):
     cog = await load_votes(fake_bot, shameless_settings, api=api_client(fake_api))
 
-    for custom_id, answered in (("vote:mvp:1", 1), ("pronostics:5:1:mvp", 1), ("vote:dofd:1", 0), (None, 0)):
+    for custom_id, answered in (("vote:mvp:1", 1), ("pronostics:5:1:mvp", 1), ("vote:submit:1", 1), ("pronostics:5:1:winner", 1), ("vote:dofd:1", 0), (None, 0)):
         click = interaction(101)
         click.data = {"custom_id": custom_id} if custom_id else None  # None : commande, pas un clic
         await cog.on_interaction(click)
         assert len(click.replies) == answered
 
     assert fake_api.calls == []
+
+
+async def test_the_elected_player_gets_the_champion_they_just_played(
+    fake_bot, guild, shameless_settings, fake_api, make_client, post_event, game, clock, monkeypatch
+):
+    drawn = []
+    monkeypatch.setattr("services.shameless_vote_view.grosse_merde", lambda *args: drawn.append(args) or (b"GIF", "gif"))
+    cog = await load_votes(fake_bot, shameless_settings, api=api_client(fake_api), clock=clock)
+    played = {"name": "?", "players": [{"name": "autre prénom", "discord_id": "103", "champion": "Yuumi"}]}
+    await post_event(await make_client(), game_completed(game_id=1, team_a=played))
+    await cast(view_of(guild.get_channel(VOTE)), 101, dofd=13)
+    fake_api.vote_status[1] = "clos"
+
+    clock.now += 601
+    await cog.on_ready()
+
+    assert drawn == [("A3", "1 voix sur 1, game 1", "Yuumi")]
+    assert guild.get_channel(VOTE).sent[-1]["file"].filename.endswith(".gif")
+
+
+async def test_a_poster_that_cannot_be_drawn_never_blocks_the_result(
+    fake_bot, guild, shameless_settings, fake_api, make_client, post_event, game, clock, monkeypatch
+):
+    def broken(*_args):
+        raise OSError("police absente")
+
+    monkeypatch.setattr("services.shameless_vote_view.grosse_merde", broken)
+    cog, view = await opened_vote(fake_bot, guild, shameless_settings, fake_api, make_client, post_event, clock)
+    await cast(view, 101, dofd=13)
+    fake_api.vote_status[1] = "clos"
+
+    clock.now += 601
+    await cog.on_ready()
+
+    message = guild.get_channel(VOTE).sent[-1]
+    assert "file" not in message and "A3" in message["content"] and "GROSSE MERDE" in message["content"]

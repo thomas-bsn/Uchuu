@@ -9,7 +9,7 @@ import discord
 import pytest
 
 from services.shameless_client import ShamelessApiClient
-from tests.fakes import ANNOUNCE, FakeBot, captain_link, discord_error, load_links, spectator_link
+from tests.fakes import ANNOUNCE, FakeBot, captain_link, discord_error, load_links, said, spectator_link
 
 CAPTAIN_URL = "https://shameless.example/draft/capitaine/lien-secret"
 SPECTATOR_URL = "https://shameless.example/draft/spectateur/lien-secret"
@@ -45,7 +45,7 @@ async def test_the_captain_gets_the_link_and_shameless_is_told(links, captain, f
     response = await post_event(client, captain_link())
 
     assert response.json()["status"] == "processed"
-    assert len(captain.dms) == 1 and CAPTAIN_URL in captain.dms[0]
+    assert len(captain.dms) == 1 and CAPTAIN_URL in said(captain.dms[0])
     assert reports(fake_api) == [(SENT_ROUTE, None)]
 
 
@@ -145,7 +145,7 @@ async def test_the_spectator_link_is_posted_once_in_its_channel(
     await post_event(client, spectator_link())
     await post_event(client, spectator_link())  # republié avec un autre event_id
 
-    assert len(channel.sent) == 1 and SPECTATOR_URL in channel.sent[0]["content"]
+    assert len(channel.sent) == 1 and SPECTATOR_URL in said(channel.sent[0])
     assert guild.get_channel(ANNOUNCE).sent == []
 
 
@@ -154,7 +154,7 @@ async def test_without_its_own_channel_the_spectator_link_goes_to_the_announceme
 ):
     await post_event(client, spectator_link())
 
-    assert SPECTATOR_URL in guild.get_channel(ANNOUNCE).sent[0]["content"]
+    assert SPECTATOR_URL in said(guild.get_channel(ANNOUNCE).sent[0])
 
 
 async def test_nothing_is_posted_without_url_or_without_channel(

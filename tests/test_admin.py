@@ -16,7 +16,7 @@ from internal_api import create_internal_api
 from main import MyBot
 from services.bot_store import BotStore
 from services.journal import JournalHandler
-from services.secret_santa import Participant
+from services.exchanges import Participant
 from tests.conftest import TEST_ENV
 
 PASSWORD = "un-long-mot-de-passe"
@@ -44,7 +44,7 @@ def web_settings(bot_settings):
 async def bot(web_settings, monkeypatch):
     bot = MyBot(web_settings)
     await bot.load_extension("commands.troll")
-    await bot.load_extension("cogs.secret_santa")
+    await bot.load_extension("cogs.exchanges")
     bot.runtime_loop = asyncio.get_running_loop()
     guild = Guild(2**60 + 1, "Zoo")
     bot._connection._guilds = {guild.id: guild}
@@ -118,7 +118,7 @@ async def test_page_and_state(admin, bot):
 
     assert "default-src 'self'" in page.headers["content-security-policy"]
     assert state["guilds"][0]["id"] == str(2**60 + 1)  # texte : JavaScript arrondirait le nombre
-    assert state["prefix"] == "$$" and state["santa"]["enabled"]
+    assert state["prefix"] == "$$" and state["exchanges"]["santa"] == {"enabled": True, "late": [], "guild": None}
     names = [c["name"] for c in state["commands"]]
     assert "troll add" in names and "santa-pairs" not in names
 
@@ -138,8 +138,8 @@ async def test_prefix_changes_live_and_survives_a_restart(admin, bot, web_settin
 async def test_modules_and_targets_apply_to_the_running_bot(admin, bot):
     troll = bot.get_cog("Troll")
     await admin.put("/admin/api/troll", json={"enabled": True})
-    await admin.put("/admin/api/santa", json={"enabled": False})
-    assert troll.enabled and not bot.get_cog("SecretSanta").store.is_enabled()
+    await admin.put("/admin/api/exchanges/santa", json={"enabled": False})
+    assert troll.enabled and not bot.get_cog("SecretSanta").store.is_enabled("santa")
 
     big_id = 2**60 + 3
     assert (await admin.post("/admin/api/targets", json={"user_id": str(big_id), "name": ""})).status_code == 204
@@ -228,34 +228,172 @@ async def test_guild_page_and_message(admin, bot):
     assert not locked.sent
 
 
-async def test_santa_page_hides_pairs_and_resends_only_failures(admin, bot, monkeypatch):
-    monkeypatch.setattr("services.secret_santa.SEND_DELAY_SECONDS", 0)
+# =========================
+# SECRET SANTA ET SECRET AID
+# =========================
+
+@pytest.fixture
+def inbox(bot, monkeypatch):
+    """Quatre membres sur le serveur ; {id: [textes reçus en MP]}."""
     guild = bot.guilds[0]
-    guild.text_channels = guild.voice_channels = []
-    store = bot.get_cog("SecretSanta").store
-    people = [Participant(i, f"p{i}") for i in (1, 2, 3)]
-    store.create_draw(guild.id, 2026, 1, people, {1: 2, 2: 3, 3: 1})
-    for giver in (1, 2):
-        store.mark_sent(guild.id, 2026, giver)
-    received = []
+    guild.members = [SimpleNamespace(id=i, display_name=f"p{i}", bot=False) for i in (1, 2, 3, 4)] + [SimpleNamespace(id=9, bot=True)]
+    received = {i: [] for i in (1, 2, 3, 4)}
+    received["closed"] = set()
 
     async def fetch_user(user_id):
-        async def send(text):
-            received.append(user_id)
+        async def send(content=None, embed=None, view=None):
+            if user_id in received["closed"]:
+                raise discord.Forbidden(SimpleNamespace(status=403, reason="x"), "MP fermés")
+            received[user_id].append(content or f"{embed.title}\n{embed.description}")
         return SimpleNamespace(id=user_id, send=send)
 
+    async def no_poster(*_args, **_kw):
+        return None
+
     monkeypatch.setattr(bot, "fetch_user", fetch_user)
-    url = f"/admin/api/guilds/{guild.id}"
+    monkeypatch.setattr("services.exchanges.SEND_DELAY_SECONDS", 0)
+    monkeypatch.setattr("services.exchanges.affiche", no_poster)
+    return received
 
-    before = (await admin.get(url)).json()["santa"]
-    assert before == {"sending": False, "participants": [
-        {"name": "p1", "sent": True}, {"name": "p2", "sent": True}, {"name": "p3", "sent": False}]}
 
-    store.set_enabled(False)
-    assert (await admin.post(f"{url}/santa/retry")).status_code == 409
-    store.set_enabled(True)
-    assert (await admin.post(f"{url}/santa/retry")).status_code == 202
-    async with asyncio.timeout(5):
-        while store.progress(guild.id, 2026)[1]:
-            await asyncio.sleep(0.01)
-    assert received == [3]
+class Exchange:
+    """Ce que fait la page d'un échange, par la même API qu'elle."""
+
+    def __init__(self, admin, bot, kind):
+        self.admin, self.kind, self.cog = admin, kind, bot.get_cog({"santa": "SecretSanta", "aid": "SecretAid"}[kind])
+        self.guild = bot.guilds[0].id
+        self.url = f"/admin/api/exchanges/{kind}/{self.guild}"
+
+    async def page(self):
+        return (await self.admin.get(self.url)).json()
+
+    async def draw(self, **body):
+        response = await self.admin.post(f"{self.url}/draws", json={"name": "Tirage", "user_ids": ["1", "2", "3", "4"], **body})
+        await self.sent()
+        return response
+
+    async def on_draw(self, draw_id, action, method="POST", **kw):
+        response = await self.admin.request(method, f"/admin/api/draws/{draw_id}{action}", **kw)
+        await self.sent()
+        return response
+
+    async def sent(self):
+        async with asyncio.timeout(5):
+            await asyncio.sleep(0.02)
+            while self.cog.is_sending(self.guild):
+                await asyncio.sleep(0.01)
+
+
+@pytest.fixture
+def santa(admin, bot, inbox):
+    return Exchange(admin, bot, "santa")
+
+
+@pytest.fixture
+async def aid(admin, bot, inbox):
+    assert (await admin.put("/admin/api/exchanges/aid", json={"enabled": True})).status_code == 204
+    return Exchange(admin, bot, "aid")
+
+
+async def test_a_draw_from_the_site_is_sent_and_stays_secret_until_closed(santa, inbox, caplog):
+    inbox["closed"].add(3)
+    caplog.set_level(logging.DEBUG)
+    assert (await santa.draw(date="20 décembre")).status_code == 202
+
+    page = await santa.page()
+    (draw,) = page["draws"]
+    assert page["current"] == draw["id"] and page["report"]["sent"] == 3
+    assert page["report"]["failed"] == [{"name": "p3", "reason": "MP fermés"}]
+    assert [p["sent"] for p in draw["people"]] == [True, True, False, True]
+    assert all(set(p) == {"id", "name", "sent", "informed", "known"} for p in draw["people"])  # rien sur les binômes
+    assert "tu offres" not in caplog.text
+    state = (await santa.admin.get("/admin/api/state")).json()["exchanges"]["santa"]
+    assert state["late"] == [{"guild": "Zoo", "count": 1}]
+
+    inbox["closed"].clear()
+    assert (await santa.on_draw(draw["id"], "/retry")).status_code == 202
+    assert [len(inbox[i]) for i in (1, 2, 3, 4)] == [1, 1, 1, 1]  # seul p3 a été recontacté
+
+    assert (await santa.on_draw(draw["id"], "/pairs", "PUT", json={"pairs": {}})).status_code == 409
+    assert (await santa.on_draw(draw["id"], "/close")).status_code == 204
+    offers = {p["id"]: p["offers"] for p in (await santa.page())["draws"][0]["people"]}
+    assert all(f"**@p{offers[str(i)]}**" in inbox[i][0] for i in (1, 2, 3, 4))
+
+
+async def test_a_new_cycle_can_avoid_old_pairs_even_from_the_other_exchange(santa, aid):
+    await santa.draw()
+    old = santa.cog.store.latest("santa").id
+    pairs = set(santa.cog.store.pairs(old).items())
+
+    assert (await santa.draw()).status_code == 409  # un seul tirage en cours
+    assert (await aid.draw(avoid=[old])).status_code == 202
+    new = aid.cog.store.latest("aid").id
+    assert not pairs & set(aid.cog.store.pairs(new).items())
+    assert (await aid.on_draw(new, "/cancel")).status_code == 202
+    assert aid.cog.store.pairs(new) == {} and santa.cog.store.pairs(old)
+
+    # trois tirages qui couvrent à eux seuls tous les binômes : refusé avant d'écrire à qui que ce soit
+    people = [Participant(i, f"p{i}") for i in (1, 2, 3, 4)]
+    every = [aid.cog.store.create("aid", aid.guild, "Ancien", people, pairs, manual=True)
+             for pairs in ({1: 2, 2: 1, 3: 4, 4: 3}, {1: 3, 3: 1, 2: 4, 4: 2}, {1: 4, 4: 1, 2: 3, 3: 2})]
+    refused = await aid.draw(avoid=every)
+    assert refused.status_code == 409 and "Décoche" in refused.json()["detail"] and (await aid.page())["current"] is None
+    assert (await aid.draw(avoid=[999])).status_code == 409
+
+
+async def test_cancelling_warns_only_those_who_had_a_name(santa, inbox):
+    inbox["closed"].add(2)
+    await santa.draw()
+    inbox["closed"].clear()
+
+    await santa.on_draw((await santa.page())["current"], "/cancel")
+
+    assert ["annulé" in "".join(inbox[i]) for i in (1, 2, 3, 4)] == [True, False, True, True]
+    page = await santa.page()
+    assert page["current"] is None and page["draws"][0]["status"] == "cancelled" and page["avoidable"] == []
+
+
+async def test_messages_go_to_the_chosen_people(santa, inbox):
+    await santa.draw(budget="20 euros")
+    draw = (await santa.page())["current"]
+    send = lambda **body: santa.on_draw(draw, "/messages", json=body)  # noqa: E731
+
+    assert (await send(template="libre", content="Rendez-vous à 20 h", user_ids=["2", "4"])).status_code == 202
+    assert [inbox[i][-1] == "Rendez-vous à 20 h" for i in (1, 2, 3, 4)] == [False, True, False, True]
+    await santa.on_draw(draw, "/infos", "PUT", json={"name": "Noël", "budget": "10 euros", "delivery": "", "date": "le 24"})
+    for _ in range(2):  # renvoyables à tous après un changement
+        assert (await send(template="infos")).status_code == 202
+    assert all("10 euros" in inbox[i][-1] and "le 24" in inbox[i][-1] and "Livraison" not in inbox[i][-1] for i in (1, 2, 3, 4))
+    for body in ({"content": " ", "user_ids": ["1"]}, {"content": "salut"}):
+        assert (await send(template="libre", **body)).status_code == 409
+
+
+async def test_past_draws_are_typed_by_hand_and_only_those_can_be_deleted(santa, inbox):
+    assert (await santa.draw(name="2024", manual=True)).status_code == 202
+    assert not any(inbox[i] for i in (1, 2, 3, 4))  # rien n'est envoyé
+    page = await santa.page()
+    (past,) = page["draws"]
+    assert page["current"] is None and past["manual"]
+
+    pairs = lambda **values: santa.on_draw(past["id"], "/pairs", "PUT", json={"pairs": values})  # noqa: E731
+    assert (await pairs(**{"1": "2", "2": "1", "3": None})).status_code == 204
+    double = await pairs(**{"4": "1"})  # p2 offre déjà à p1
+    assert double.status_code == 409 and "p1" in double.json()["detail"]
+    assert (await santa.page())["avoidable"][0]["known"] == 2
+
+    await santa.draw()
+    current = (await santa.page())["current"]
+    assert (await santa.on_draw(current, "", "DELETE")).status_code == 409
+    assert (await santa.on_draw(past["id"], "", "DELETE")).status_code == 204
+    assert [d["id"] for d in (await santa.page())["draws"]] == [current]
+
+
+async def test_a_disabled_exchange_or_an_absent_member_sends_nothing(admin, bot, santa, inbox):
+    aid = Exchange(admin, bot, "aid")  # désactivé par défaut
+    off = await aid.draw()
+    assert off.status_code == 409 and "Active-le" in off.json()["detail"]
+    assert (await santa.draw(user_ids=["1", "2", "77"])).status_code == 409
+    assert (await santa.draw(user_ids=["1", "1"])).status_code == 409
+    assert (await admin.get(f"/admin/api/exchanges/autre/{santa.guild}")).status_code == 404
+    assert (await santa.on_draw(12345, "/close")).status_code == 404
+    assert not any(inbox[i] for i in (1, 2, 3, 4))

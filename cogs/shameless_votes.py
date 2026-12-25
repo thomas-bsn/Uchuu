@@ -1,7 +1,7 @@
 """Cog Shameless « Votes » (#15) : bulletin GROSSE MERDE d'une Game, annonce à la clôture.
 
 À `game_completed`, le bot lit le contexte de la Game (`GET /bot/games/{id}`) et propose le
-bulletin dans le salon des votes. Chaque bulletin validé part vers
+bulletin dans le salon des votes. Chaque choix part vers
 `PUT /bot/games/{id}/votes` ; une erreur 400/409 de l'API est affichée au votant. À `votesFermentLe`
 (sinon dix minutes après `completedAt`), le bot relit `GET /bot/games/{id}/votes` et annonce les gagnants (tous les
 ex æquo). L'API reste la seule source des résultats : le bot ne conserve ni décompte ni gagnant.
@@ -29,10 +29,12 @@ from services.shameless_events import EVENT_GAME_COMPLETED, ShamelessEvent, get_
 from services.shameless_payloads import game_id_of
 from services.shameless_vote_view import (
     BulletinDeVote,
-    bulletin_embed,
+    bulletin_message,
     linked_player_id,
     players_of_context,
-    results_embed,
+    results_message,
+    vote_confirmation,
+    with_champions,
 )
 from services.shameless_votes_store import GameVoteStore
 from shameless_config import ShamelessSettings
@@ -42,8 +44,13 @@ logger = logging.getLogger(__name__)
 # Relecture des résultats si l'API ne les donne pas encore clos (horloges désynchronisées)
 RETRY_DELAY_SECONDS = 30.0
 
-# Menus MVP des bulletins publiés avant leur suppression (ADR 0023 de Shameless)
-RETIRED_MENU = re.compile(r"vote:mvp:|pronostics:.+:mvp$")
+# Boutons et menus des bulletins publiés par une ancienne version du bot
+RETIRED = (
+    (re.compile(r"vote:mvp:|pronostics:.+:mvp$"),  # ADR 0023 de Shameless
+     "🚫 Le vote et le pronostic MVP n'existent plus : ce choix n'est pas pris en compte."),
+    (re.compile(r"vote:submit:"), "💩 Plus besoin de valider : ton vote part dès que tu choisis dans le menu."),
+    (re.compile(r"pronostics:.+:winner$"), "🚫 Ce vieux bulletin ne prend plus l'équipe gagnante. Le prochain aura deux boutons."),
+)
 
 
 def deadline_of(completed_at: str | None, duration_seconds: float) -> float | None:
@@ -126,7 +133,7 @@ class ShamelessVotes(commands.Cog):
         deadline = deadline_of(game.get("votesFermentLe"), 0) or deadline_of(
             game.get("completedAt"), self.settings.vote_duration_seconds
         )
-        players = players_of_context(game)
+        players = with_champions(players_of_context(game), event.data)
         if game.get("status") != "completed" or deadline is None:
             logger.warning("shameless: Game %s non terminée, pas de vote", game_id)
             return
@@ -135,7 +142,7 @@ class ShamelessVotes(commands.Cog):
             return
 
         key = str(game_id)
-        await asyncio.to_thread(self.store.open_window, key, deadline, players)
+        await asyncio.to_thread(self.store.open_window, key, deadline, players, game.get("gameNumber"))
         await self._post_bulletin_once(key, game, deadline, self._build_view(key, players))
         self._schedule_close(key, deadline)
 
@@ -157,7 +164,7 @@ class ShamelessVotes(commands.Cog):
         try:
             posted = await post(
                 self.bot, self.settings.vote_channel_id, "bulletin de vote",
-                embed=bulletin_embed(game, deadline), view=view,
+                **await bulletin_message(game, view, deadline),
             )
         finally:
             if not posted:
@@ -179,13 +186,13 @@ class ShamelessVotes(commands.Cog):
         dofd_player_id: int | None,
     ) -> None:
         if link != self.settings.link_id:
-            await self._reply(interaction, "Ce bulletin est périmé : le bot est relié à un autre Shameless.")
+            await self._reply(interaction, "🕰️ Ce bulletin est périmé : le bot est relié à un autre Shameless.")
             return
         if not self.enabled:
-            await self._reply(interaction, "Les votes sont coupés pour le moment.")
+            await self._reply(interaction, "🔇 Les votes sont coupés pour le moment.")
             return
         if dofd_player_id is not None and dofd_player_id == linked_player_id(players, interaction.user.id):
-            await self._reply(interaction, "❌ Tu ne peux pas voter pour toi-même.")
+            await self._reply(interaction, "🙅 Tu ne peux pas voter pour toi.")
             return
         try:
             await self._api_client().put_votes(
@@ -199,16 +206,16 @@ class ShamelessVotes(commands.Cog):
                 await self._reply(interaction, f"❌ Vote refusé : {error.detail or error}")
             else:
                 # réseau / 5xx / 401 : la panne se répare, on invite à réessayer (jamais « refusé »)
-                await self._reply(interaction, "⚠️ Vote non transmis : l'API Shameless est injoignable, réessaie dans un instant.")
+                await self._reply(interaction, "📡 Ton vote n'est pas parti : Shameless ne répond pas. Réessaie dans une minute.")
             return
-        await self._reply(
-            interaction, "✅ Ton bulletin est enregistré. Tu peux le modifier jusqu'à la clôture du vote."
-        )
+        await self._reply(interaction, vote_confirmation(players, dofd_player_id))
 
     @commands.Cog.listener()
     async def on_interaction(self, interaction: discord.Interaction) -> None:
-        if RETIRED_MENU.match(str((interaction.data or {}).get("custom_id"))):
-            await self._reply(interaction, "Le vote et le pronostic MVP n'existent plus : ce choix n'est pas pris en compte.")
+        custom_id = str((interaction.data or {}).get("custom_id"))
+        for pattern, answer in RETIRED:
+            if pattern.match(custom_id):
+                await self._reply(interaction, answer)
 
     async def _reply(self, interaction: discord.Interaction, message: str) -> None:
         await interaction.response.send_message(message, ephemeral=True)
@@ -263,8 +270,9 @@ class ShamelessVotes(commands.Cog):
             self._schedule_close(game_id, self._clock() + RETRY_DELAY_SECONDS)
             return
         try:
+            game_number, players = await asyncio.to_thread(self.store.context, game_id)
             # salon perdu : la réservation reste, les résultats sont abandonnés
-            await post(self.bot, self.settings.vote_channel_id, "résultat du vote", embed=results_embed(results))
+            await post(self.bot, self.settings.vote_channel_id, "résultat du vote", **await results_message(results, players, game_number))
         except Exception:
             await asyncio.shield(asyncio.to_thread(self.store.release_announce, game_id))
             logger.exception("shameless: annonce des résultats de la Game %s impossible", game_id)

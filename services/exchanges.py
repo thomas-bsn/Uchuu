@@ -1,0 +1,547 @@
+"""Échanges de cadeaux (Secret Santa, Secret Aid) : tirage, persistance et envoi des MP. Aucune dépendance au cog.
+
+Confidentialité (voulue par l'organisateur, qui participe) : qui offre à qui reste en base, pour
+éviter les mêmes binômes au tirage suivant, mais rien ne le montre tant que le tirage n'est pas
+clôturé : ni commande, ni page /admin, ni log. Seul `ExchangeStore.pairs` lit les binômes ; il sert
+à envoyer les MP, à exclure des binômes, et à montrer un tirage clôturé.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import secrets
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any
+
+import aiohttp
+import discord
+
+from services.affiches import affiche, cadeau_aid, cadeau_santa
+from services.sqlite_store import SqliteStore
+
+MIN_PARTICIPANTS = 2
+MAX_CHOICES = 25  # noms dans un menu Discord
+# Pause entre deux MP : discord.py gère les 429, mais l'envoi en rafale de MP à des inconnus
+# est ce qui fait flagger un bot par l'anti-spam de Discord.
+SEND_DELAY_SECONDS = 1.0
+
+BUDGET = "libre, même une chaussette."
+DELIVERY = "en main propre ou par la poste."
+
+_MESSAGE_URL = re.compile(
+    r"^https?://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)/?$"
+)
+
+
+class ExchangeError(Exception):
+    """Refus à montrer tel quel à l'organisateur."""
+
+
+@dataclass(frozen=True)
+class Kind:
+    key: str  # en base, dans l'adresse de la page, et nom de la commande
+    title: str
+    emoji: str  # emoji d'inscription proposé
+    colour: int
+    poster: Callable[[str], tuple[bytes, str]]
+    thanks: str
+
+
+SANTA = Kind("santa", "Secret Santa", "🎅", 0xD8484F, cadeau_santa,
+             "Tout le monde a joué le jeu. On remet ça l'année prochaine, encore plus nombreux.")
+AID = Kind("aid", "Secret Aid", "🌙", 0x1F9D6B, cadeau_aid,
+           "Aïd moubarak ! Tout le monde a joué le jeu. On remet ça au prochain Aïd, encore plus nombreux.")
+KINDS = {kind.key: kind for kind in (SANTA, AID)}
+
+
+@dataclass(frozen=True)
+class Participant:
+    id: int
+    name: str
+
+
+@dataclass(frozen=True)
+class Draw:
+    id: int
+    kind: str
+    guild_id: int
+    name: str
+    organizer_id: int | None  # None : lancé depuis la page /admin
+    created_at: float
+    status: str  # open, closed, cancelled
+    budget: str
+    delivery: str
+    date: str
+    manual: bool  # tirage passé, saisi à la main
+
+
+@dataclass(frozen=True)
+class Person(Participant):
+    sent: bool  # a reçu le nom de la personne à qui offrir
+    informed: bool  # a reçu les infos (budget, livraison, date)
+    known: bool  # son binôme est en base
+    declared: bool  # binôme saisi après coup, donc corrigeable
+
+
+# =========================
+# MESSAGES
+# =========================
+
+def _box(kind: Kind, title: str, text: str) -> dict[str, Any]:
+    return {"embed": discord.Embed(title=title, description=text, colour=kind.colour)}
+
+
+async def gift_message(kind: Kind, draw_name: str, recipient: str) -> dict[str, Any]:
+    """Le nom est aussi en toutes lettres : l'affiche peut manquer, ou abréger un pseudo décoré."""
+    file = await affiche(kind.poster, recipient, alt=f"Tu offres un cadeau à {recipient}")
+    text = (f"🎁 **{draw_name}** : tu offres un cadeau à **@{discord.utils.escape_markdown(recipient)}**.\n"
+            "🤫 Garde le secret jusqu'à l'échange.")
+    return {"content": text, **({"file": file} if file else {})}
+
+
+def info_message(kind: Kind, draw: Draw) -> dict[str, Any]:
+    lines = (("💰 **Budget**", draw.budget), ("📦 **Livraison**", draw.delivery), ("🎙️ **Révélation**", draw.date))
+    return _box(kind, "🎁 Ton cadeau, en pratique", "\n".join(f"{label} : {value}" for label, value in lines if value))
+
+
+def remind_message(kind: Kind, days: int) -> dict[str, Any]:
+    when = {0: "aujourd'hui", 1: "demain"}.get(days, f"dans {days} jours")
+    return _box(kind, f"🔔 L'échange, c'est {when}", "Pense à ton cadeau.")
+
+
+def thanks_message(kind: Kind) -> dict[str, Any]:
+    return {"content": "@everyone", **_box(kind, f"❤️ Merci à tous pour ce {kind.title}", kind.thanks)}
+
+
+def ask_message(kind: Kind, draw: Draw, people: list[Person], prefix: str) -> dict[str, Any]:
+    """« À qui as-tu offert ? », avec un menu, ou des numéros au-delà de 25 participants."""
+    text = f"{draw.name} : ta réponse évite de refaire les mêmes binômes la prochaine fois."
+    if len(people) <= MAX_CHOICES:
+        view = discord.ui.View(timeout=None).add_item(discord.ui.Select(
+            custom_id=f"echange:{draw.id}", placeholder="Choisis un nom",
+            options=[discord.SelectOption(label=p.name[:100], value=str(p.id)) for p in people],
+        ))
+        return {**_box(kind, f"{kind.emoji} À qui as-tu offert ton cadeau ?", text), "view": view}
+    text += f"\nRéponds ici avec `{prefix}{kind.key} <numéro>` :\n" + "\n".join(f"`{i}` {p.name}" for i, p in enumerate(people, 1))
+    return _box(kind, f"{kind.emoji} À qui as-tu offert ton cadeau ?", text[:4096])
+
+
+def cancelled_message(kind: Kind, draw: Draw) -> dict[str, Any]:
+    return _box(kind, f"🚫 {draw.name} : tirage annulé",
+                "Oublie le nom que tu as reçu. S'il y a un nouveau tirage, tu recevras un autre message.")
+
+
+# =========================
+# PARTICIPANTS
+# =========================
+
+def parse_message_url(url: str) -> tuple[int, int, int] | None:
+    """(guild_id, channel_id, message_id) d'un lien de message Discord, sinon None."""
+    match = _MESSAGE_URL.match(url.strip())
+    return tuple(int(g) for g in match.groups()) if match else None
+
+
+def _normalize_emoji(value: str) -> str:
+    # ❤ et ❤️ ne diffèrent que par le sélecteur de variation U+FE0F
+    return value.strip().replace("\ufe0f", "")
+
+
+async def collect_participants(message, guild, emoji: str) -> tuple[list[Participant], int, bool]:
+    """(participants, ignorés, emoji_trouvé) pour les réactions `emoji` du message.
+
+    `reaction.users()` pagine seul (pages de 100) tant qu'on ne lui donne pas de limite.
+    Exclut les bots et les doublons ; ignore (et compte) ceux qui ont quitté le serveur.
+    """
+    wanted = _normalize_emoji(emoji)
+    reactions = [r for r in message.reactions if _normalize_emoji(str(r.emoji)) == wanted]
+    if not reactions:
+        return [], 0, False
+
+    seen: dict[int, Participant] = {}
+    skipped_ids: set[int] = set()
+    for reaction in reactions:
+        async for user in reaction.users():
+            if user.bot or user.id in seen or user.id in skipped_ids:
+                continue
+            member = guild.get_member(user.id)
+            if member is None:
+                try:
+                    member = await guild.fetch_member(user.id)
+                except discord.NotFound:
+                    member = None
+            if member is None or member.bot:
+                skipped_ids.add(user.id)
+                continue
+            seen[user.id] = Participant(user.id, member.display_name)
+    return sorted(seen.values(), key=lambda p: p.name.casefold()), len(skipped_ids), True
+
+
+async def read_signups(guild, message_url: str, emoji: str) -> tuple[list[Participant], int]:
+    """Les inscrits d'un message du serveur, et combien l'ont quitté depuis."""
+    parsed = parse_message_url(message_url)
+    if parsed is None:
+        raise ExchangeError("Lien invalide. Clic droit sur le message, puis « Copier le lien du message ».")
+    guild_id, channel_id, message_id = parsed
+    if guild_id != guild.id:
+        raise ExchangeError("Ce message n'est pas sur ce serveur.")
+    channel = guild.get_channel_or_thread(channel_id)
+    if channel is None:
+        raise ExchangeError("Salon introuvable ou invisible pour le bot.")
+    permissions = channel.permissions_for(guild.me)
+    wanted = (("Voir le salon", permissions.view_channel), ("Lire l'historique des messages", permissions.read_message_history))
+    if missing := [label for label, ok in wanted if not ok]:
+        raise ExchangeError(f"Il manque au bot dans ce salon : {', '.join(missing)}.")
+    try:
+        message = await channel.fetch_message(message_id)
+        participants, skipped, found = await collect_participants(message, guild, emoji)
+    except discord.NotFound:
+        raise ExchangeError("Message introuvable.")
+    except discord.Forbidden:
+        raise ExchangeError("Discord refuse au bot l'accès à ce message.")
+    except discord.HTTPException:
+        raise ExchangeError("Discord répond mal, réessaie dans un instant.")
+    if not found:
+        raise ExchangeError(f"Aucune réaction {emoji} sur ce message.")
+    return participants, skipped
+
+
+# =========================
+# TIRAGE
+# =========================
+
+def draw_pairs(ids: list[int], forbidden: set[tuple[int, int]] = frozenset(), rng=None) -> dict[int, int]:
+    """donneur -> destinataire : personne ne se tire, et aucun binôme de `forbidden` ne revient.
+
+    On mélange (CSPRNG) jusqu'à un tirage valable : tous restent alors également probables. Avec
+    beaucoup de binômes interdits, ce hasard peut ne jamais tomber juste : on construit alors un
+    tirage de proche en proche, ce qui dit aussi avec certitude quand il n'en existe aucun.
+    """
+    givers = list(dict.fromkeys(ids))
+    if len(givers) < MIN_PARTICIPANTS:
+        raise ExchangeError(f"Il faut au moins {MIN_PARTICIPANTS} participants.")
+    rng = rng or secrets.SystemRandom()
+
+    def allowed(giver: int, recipient: int) -> bool:
+        return giver != recipient and (giver, recipient) not in forbidden
+
+    recipients = list(givers)
+    for _ in range(500):
+        rng.shuffle(recipients)
+        if all(map(allowed, givers, recipients)):
+            return dict(zip(givers, recipients))
+
+    giver_of: dict[int, int] = {}
+
+    def place(giver: int, tried: set[int]) -> bool:
+        for recipient in rng.sample(givers, len(givers)):
+            if recipient in tried or not allowed(giver, recipient):
+                continue
+            tried.add(recipient)
+            if recipient not in giver_of or place(giver_of[recipient], tried):
+                giver_of[recipient] = giver
+                return True
+        return False
+
+    if not all(place(giver, set()) for giver in rng.sample(givers, len(givers))):
+        raise ExchangeError("Impossible d'éviter tous ces anciens binômes. Décoche un ancien tirage, ou ajoute des participants.")
+    return {giver: recipient for recipient, giver in giver_of.items()}
+
+
+# =========================
+# PERSISTANCE
+# =========================
+
+_DRAW = "id, kind, guild_id, name, organizer_id, created_at, status, budget, delivery, date, manual"
+
+
+class ExchangeStore(SqliteStore):
+    """Un seul tirage ouvert par (échange, serveur) : c'est le garde-fou anti-double tirage."""
+
+    SCHEMA = (
+        """
+        CREATE TABLE IF NOT EXISTS exchange_draws (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind         TEXT NOT NULL,
+            guild_id     INTEGER NOT NULL,
+            name         TEXT NOT NULL,
+            organizer_id INTEGER,
+            created_at   REAL NOT NULL,
+            status       TEXT NOT NULL,
+            budget       TEXT NOT NULL,
+            delivery     TEXT NOT NULL,
+            date         TEXT NOT NULL,
+            manual       INTEGER NOT NULL DEFAULT 0
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS exchange_one_open ON exchange_draws (kind, guild_id) WHERE status = 'open'",
+        """
+        CREATE TABLE IF NOT EXISTS exchange_participants (
+            draw_id      INTEGER NOT NULL,
+            user_id      INTEGER NOT NULL,
+            name         TEXT NOT NULL,
+            recipient_id INTEGER,  -- secret tant que le tirage est ouvert
+            declared     INTEGER NOT NULL DEFAULT 0,
+            sent_at      REAL,
+            info_sent_at REAL,
+            PRIMARY KEY (draw_id, user_id)
+        )
+        """,
+        "CREATE TABLE IF NOT EXISTS exchange_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    )
+
+    def create_schema(self) -> None:
+        super().create_schema()
+        try:  # le fichier contient les binômes : lecture réservée au bot
+            os.chmod(self.db_path, 0o600)
+        except OSError:
+            pass
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if conn.execute("INSERT OR IGNORE INTO exchange_settings VALUES ('santa_imported', '1')").rowcount:
+                    self._import_old_santa(conn)
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+
+    @staticmethod
+    def _import_old_santa(conn) -> None:
+        """Reprend une fois les tables d'avant, laissées en place. Le bot y effaçait chaque binôme après
+        l'envoi : seuls restent les MP en échec et ce que les participants ont déclaré."""
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'secret_santa_draws'").fetchone():
+            return
+        for table, columns in (  # absentes d'une base d'avant ces fonctions
+            ("settings", "key, value"), ("infos", "guild_id, year, giver_id, sent_at"), ("reveals", "guild_id, year, giver_id, recipient_id"),
+        ):
+            conn.execute(f"CREATE TABLE IF NOT EXISTS secret_santa_{table} ({columns})")
+        conn.execute("INSERT INTO exchange_settings SELECT 'enabled.santa', value FROM secret_santa_settings WHERE key = 'enabled'")
+        draws = conn.execute("SELECT guild_id, year, organizer_id, created_at FROM secret_santa_draws ORDER BY year").fetchall()
+        latest = {guild_id: year for guild_id, year, *_ in draws}
+        for guild_id, year, organizer_id, created_at in draws:
+            draw_id = conn.execute(
+                "INSERT INTO exchange_draws (kind, guild_id, name, organizer_id, created_at, status, budget, delivery, date)"
+                " VALUES ('santa', ?, ?, ?, ?, ?, ?, ?, ?)",
+                (guild_id, f"Secret Santa {year}", organizer_id, created_at,
+                 "open" if latest[guild_id] == year else "closed", BUDGET, DELIVERY,
+                 "dimanche 20 décembre, en vocal. Pas grave si tu ne peux pas venir." if year == 2026 else ""),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO exchange_participants (draw_id, user_id, name, recipient_id, declared, sent_at, info_sent_at)"
+                " SELECT ?, a.giver_id, a.giver_name, COALESCE(a.recipient_id, r.recipient_id), a.recipient_id IS NULL, a.sent_at, i.sent_at"
+                " FROM secret_santa_assignments a"
+                " LEFT JOIN secret_santa_reveals r USING (guild_id, year, giver_id)"
+                " LEFT JOIN secret_santa_infos i USING (guild_id, year, giver_id)"
+                " WHERE a.guild_id = ? AND a.year = ?",
+                (draw_id, guild_id, year),
+            )
+
+    def is_enabled(self, kind: str) -> bool:
+        with self._conn() as conn:
+            row = conn.execute("SELECT value FROM exchange_settings WHERE key = ?", (f"enabled.{kind}",)).fetchone()
+        return row[0] == "1" if row else kind == SANTA.key
+
+    def set_enabled(self, kind: str, enabled: bool) -> None:
+        with self._conn() as conn:
+            conn.execute("INSERT OR REPLACE INTO exchange_settings VALUES (?, ?)", (f"enabled.{kind}", "1" if enabled else "0"))
+
+    def create(
+        self,
+        kind: str,
+        guild_id: int,
+        name: str,
+        participants: list[Participant],
+        pairs: dict[int, int],
+        *,
+        organizer_id: int | None = None,
+        budget: str = BUDGET,
+        delivery: str = DELIVERY,
+        date: str = "",
+        manual: bool = False,
+    ) -> int | None:
+        """Enregistre le tirage en une transaction. None si un tirage est déjà ouvert : rien n'est alors écrit."""
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO exchange_draws (kind, guild_id, name, organizer_id, created_at, status, budget, delivery, date, manual)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (kind, guild_id, name, organizer_id, time.time(), "closed" if manual else "open", budget, delivery, date, manual),
+                )
+                if cur.rowcount != 1:
+                    conn.execute("ROLLBACK")
+                    return None
+                conn.executemany(
+                    "INSERT INTO exchange_participants (draw_id, user_id, name, recipient_id, declared) VALUES (?, ?, ?, ?, ?)",
+                    [(cur.lastrowid, p.id, p.name, pairs.get(p.id), manual) for p in participants],
+                )
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        return cur.lastrowid
+
+    def _draws(self, where: str, args: tuple) -> list[Draw]:
+        with self._conn() as conn:
+            rows = conn.execute(f"SELECT {_DRAW} FROM exchange_draws WHERE {where} ORDER BY created_at DESC, id DESC", args).fetchall()
+        return [Draw(*row[:-1], bool(row[-1])) for row in rows]
+
+    def draw(self, draw_id: int) -> Draw | None:
+        return next(iter(self._draws("id = ?", (draw_id,))), None)
+
+    def draws(self, guild_id: int, kind: str | None = None) -> list[Draw]:
+        """Tous les tirages du serveur, le plus récent d'abord."""
+        found = self._draws("guild_id = ?", (guild_id,))
+        return [d for d in found if kind in (None, d.kind)]
+
+    def latest(self, kind: str, guild_id: int | None = None) -> Draw | None:
+        """Le tirage ouvert, sinon le dernier clôturé ; tous serveurs confondus sans `guild_id`."""
+        found = self._draws("kind = ? AND status != 'cancelled' AND NOT manual AND (? IS NULL OR guild_id = ?)", (kind, guild_id, guild_id))
+        return next((d for d in found if d.status == "open"), found[0] if found else None)
+
+    def participation(self, kind: str, user_id: int) -> Draw | None:
+        """Le dernier tirage auquel cette personne a participé."""
+        return next(iter(self._draws(
+            "kind = ? AND status != 'cancelled' AND NOT manual"
+            " AND id IN (SELECT draw_id FROM exchange_participants WHERE user_id = ?)", (kind, user_id))), None)
+
+    def people(self, draw_id: int) -> list[Person]:
+        """Les participants, sans jamais dire à qui ils offrent."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT user_id, name, sent_at IS NOT NULL, info_sent_at IS NOT NULL, recipient_id IS NOT NULL, declared"
+                " FROM exchange_participants WHERE draw_id = ? ORDER BY user_id", (draw_id,)).fetchall()
+        return [Person(user_id, name, *map(bool, flags)) for user_id, name, *flags in rows]
+
+    def pairs(self, draw_id: int) -> dict[int, int]:
+        """SECRET, {donneur: destinataire} : pour envoyer, exclure, ou montrer un tirage clôturé. Rien d'autre."""
+        with self._conn() as conn:
+            return dict(conn.execute(
+                "SELECT user_id, recipient_id FROM exchange_participants WHERE draw_id = ? AND recipient_id IS NOT NULL", (draw_id,)))
+
+    def _mark(self, column: str, draw_id: int, user_id: int) -> None:
+        with self._conn() as conn:
+            conn.execute(f"UPDATE exchange_participants SET {column} = ? WHERE draw_id = ? AND user_id = ?", (time.time(), draw_id, user_id))
+
+    def mark_sent(self, draw_id: int, user_id: int) -> None:
+        self._mark("sent_at", draw_id, user_id)
+
+    def mark_informed(self, draw_id: int, user_id: int) -> None:
+        self._mark("info_sent_at", draw_id, user_id)
+
+    def set_infos(self, draw_id: int, name: str, budget: str, delivery: str, date: str) -> None:
+        with self._conn() as conn:
+            conn.execute("UPDATE exchange_draws SET name = ?, budget = ?, delivery = ?, date = ? WHERE id = ?",
+                         (name, budget, delivery, date, draw_id))
+
+    def finish(self, draw_id: int, status: str) -> bool:
+        """Clôture ou annule un tirage ouvert. Annuler efface les binômes : ils n'ont pas eu lieu."""
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            done = conn.execute("UPDATE exchange_draws SET status = ? WHERE id = ? AND status = 'open'", (status, draw_id)).rowcount == 1
+            if done and status == "cancelled":
+                conn.execute("UPDATE exchange_participants SET recipient_id = NULL WHERE draw_id = ?", (draw_id,))
+            conn.execute("COMMIT")
+        return done
+
+    def declare(self, draw_id: int, giver_id: int, recipient_id: int) -> bool:
+        """« J'ai offert à X ». False si le bot connaît déjà le binôme tiré."""
+        with self._conn() as conn:
+            return conn.execute(
+                "UPDATE exchange_participants SET recipient_id = ?, declared = 1"
+                " WHERE draw_id = ? AND user_id = ? AND (recipient_id IS NULL OR declared)",
+                (recipient_id, draw_id, giver_id)).rowcount == 1
+
+    def set_pairs(self, draw_id: int, pairs: dict[int, int | None]) -> None:
+        """Binômes saisis à la main sur un tirage clôturé."""
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.executemany(
+                "UPDATE exchange_participants SET recipient_id = ?, declared = 1 WHERE draw_id = ? AND user_id = ? AND recipient_id IS NOT ?",
+                [(recipient, draw_id, giver, recipient) for giver, recipient in pairs.items()])
+            conn.execute("COMMIT")
+
+    def delete_manual(self, draw_id: int) -> bool:
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            done = conn.execute("DELETE FROM exchange_draws WHERE id = ? AND manual", (draw_id,)).rowcount == 1
+            if done:
+                conn.execute("DELETE FROM exchange_participants WHERE draw_id = ?", (draw_id,))
+            conn.execute("COMMIT")
+        return done
+
+
+def check_pairs(people: list[Person], pairs: dict[int, int | None]) -> None:
+    """Refuse une saisie impossible : un inconnu, soi-même, ou deux personnes qui offrent à la même."""
+    names = {p.id: p.name for p in people}
+    seen: dict[int, int] = {}
+    for giver, recipient in pairs.items():
+        if giver not in names or (recipient is not None and recipient not in names):
+            raise ExchangeError("Cette personne ne participait pas à ce tirage.")
+        if recipient is None:
+            continue
+        if giver == recipient:
+            raise ExchangeError(f"{names[giver]} ne peut pas s'offrir un cadeau.")
+        if recipient in seen:
+            raise ExchangeError(f"{names[seen[recipient]]} et {names[giver]} ne peuvent pas offrir tous les deux à {names[recipient]}.")
+        seen[recipient] = giver
+
+
+# =========================
+# ENVOI DES MP
+# =========================
+
+class FailureReason(Enum):
+    DMS_CLOSED = "MP fermés"
+    NOT_FOUND = "compte introuvable"
+    DISCORD_ERROR = "erreur Discord"
+
+
+@dataclass(frozen=True)
+class DeliveryReport:
+    sent: int
+    failed: list[tuple[int, str, FailureReason]]  # (id, nom, raison) : jamais le destinataire
+
+    @property
+    def total(self) -> int:
+        return self.sent + len(self.failed)
+
+
+async def send_dm(user, message: dict[str, Any]) -> FailureReason | None:
+    """None si Discord a accepté le MP, sinon la raison de l'échec."""
+    try:
+        await user.send(**message)
+    except discord.Forbidden:
+        return FailureReason.DMS_CLOSED
+    except (discord.HTTPException, aiohttp.ClientError, OSError):
+        return FailureReason.DISCORD_ERROR
+    return None
+
+
+async def deliver(
+    people: list[Person],
+    resolve_user: Callable[[int], Awaitable],
+    build: Callable[[Person], Awaitable[dict[str, Any]]],
+    mark: Callable[[int], None] | None = None,
+    progress: Callable[[DeliveryReport], None] = lambda _report: None,
+) -> DeliveryReport:
+    """Un MP par personne ; `mark` note chacun dès que Discord l'accepte, pour ne jamais le renvoyer."""
+    report = DeliveryReport(0, [])
+    for index, person in enumerate(people):
+        if index:
+            await asyncio.sleep(SEND_DELAY_SECONDS)
+        try:
+            reason = await send_dm(await resolve_user(person.id), await build(person))
+        except discord.NotFound:
+            reason = FailureReason.NOT_FOUND
+        except (discord.HTTPException, aiohttp.ClientError, OSError):
+            reason = FailureReason.DISCORD_ERROR
+        if reason is None and mark:
+            await asyncio.to_thread(mark, person.id)
+        report = DeliveryReport(report.sent + (reason is None), report.failed + ([(person.id, person.name, reason)] if reason else []))
+        progress(report)
+    return report

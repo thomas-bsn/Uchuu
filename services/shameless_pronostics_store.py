@@ -56,7 +56,27 @@ class PronosticsStore(SqliteStore):
             added_at    REAL NOT NULL
         )
         """,
+        """
+        CREATE TABLE IF NOT EXISTS shameless_pronostics_messages (
+            game_id    INTEGER PRIMARY KEY,
+            message_id INTEGER NOT NULL,  -- complété quand le vote se ferme
+            winner     TEXT
+        )
+        """,
     )
+
+    def result_message(self, game_id: int) -> tuple[int, str | None] | None:
+        """`(message_id, vainqueur)` des résultats déjà publiés pour cette Game."""
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT message_id, winner FROM shameless_pronostics_messages WHERE game_id = ?", (game_id,)
+            ).fetchone()
+
+    def save_result_message(self, game_id: int, message_id: int, winner: str | None) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO shameless_pronostics_messages VALUES (?, ?, ?)", (game_id, message_id, winner)
+            )
 
     def claim_bulletin(self, series_id: int, game_number: int) -> bool:
         """Réserve le bulletin (Série, Game) : True la première fois, False ensuite."""

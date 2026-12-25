@@ -3,6 +3,7 @@
 Les snapshots viennent de l'API (source de vérité) ; tout champ peut manquer -> on
 affiche ce qu'on a, jamais de crash. Stats = contrat Shameless #52 (KDA, CS/min, KP,
 dégâts, champion, rôle, note /100). Pas de vote MVP/DOFD ici (Phase 2).
+Le message est une affiche ; les embeds ne partent que si elle n'a pas pu être dessinée.
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from typing import Any
 
 import discord
 
+from services.affiches import affiche, annonce, lien, recap, serie_gagnee
 from services.shameless_payloads import TEAM_KEYS, players_of, teams_of
 
 BLUE = 0x3B82F6
@@ -152,3 +154,37 @@ def game_recap(data: dict[str, Any], web_url: str | None = None) -> discord.Embe
     if url:
         embed.set_footer(text="Récap complet sur Shameless")
     return embed
+
+
+# =========================
+# MESSAGES
+# =========================
+
+def _message(file: discord.File | None, view: discord.ui.View | None, **fallback) -> dict[str, Any]:
+    return {**({"file": file} if file else fallback), **({"view": view} if view else {})}
+
+
+async def announcement_message(data: dict[str, Any], web_url: str | None = None) -> dict[str, Any]:
+    teams = teams_of(data)
+    file = await affiche(annonce, data, alt=" contre ".join(
+        f"{_team_name(teams, key)} ({', '.join(map(_player_name, players_of(teams.get(key, {}))))})" for key in TEAM_KEYS))
+    url = _link(data, web_url, url_key="series_url", id_key="series_id", path="series")
+    return _message(file, lien("Suivre la Série", "👀", url), embed=series_announcement(data, web_url))
+
+
+async def recap_message(data: dict[str, Any], web_url: str | None = None) -> dict[str, Any]:
+    embed = game_recap(data, web_url)
+    # Tout ce que montre l'image, pour qui ne la voit pas
+    file = await affiche(recap, data, alt="\n".join([embed.title, embed.description or "", *(f"{f.name} : {f.value}" for f in embed.fields)]).replace("**", ""))
+    url = _link(data, web_url, url_key="recap_url", id_key="game_id", path="games")
+    return _message(file, lien("Voir la game", "📊", url), embed=embed)
+
+
+async def series_won_message(data: dict[str, Any], web_url: str | None = None) -> dict[str, Any]:
+    teams, score, winner = teams_of(data), data["series_score"], data["winner"]
+    team = _team_name(teams, winner)
+    result = f"{score['A']:g}–{score['B']:g}"
+    file = await affiche(serie_gagnee, data, alt=f"{team} gagne la Série {result}")
+    url = _link(data, web_url, url_key="series_url", id_key="series_id", path="series")
+    text = f"🏆 **GG {team}**" + ("" if file else f", Série gagnée {result}")
+    return {"content": text, **_message(file, lien("Voir la Série", "📊", url))}

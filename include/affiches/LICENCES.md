@@ -1,0 +1,4 @@
+- `sofia.ttf` (Sofia Sans Extra Condensed) et `geist.ttf` (Geist) : SIL Open Font License 1.1.
+- Emojis 3D : Fluent Emoji de Microsoft, licence MIT.
+- `top`, `jungle`, `middle`, `bottom`, `utility` : icônes de rôle du site Shameless.
+- Portraits de champions : téléchargés chez Riot (Data Dragon) au moment du dessin, jamais dans le dépôt.

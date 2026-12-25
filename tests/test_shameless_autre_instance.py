@@ -34,7 +34,7 @@ async def test_another_shameless_starts_from_scratch(played, admin, bot, zoo, fa
     assert not any(rows(shameless_db_path).values())
 
     # l'ancien bulletin, toujours affiché, n'agit plus ; la clôture et la réconciliation non plus
-    old = await click(bot, "vote:submit:1", user=101, message=50)
+    old = await click(bot, "vote:dofd:1", "12", user=101, message=50)
     assert "périmé" in old.content and fake_api.votes == {}
     fake_api.vote_status[1] = "clos"
     fake_api.game_pronostics[1] = game_pronostics(1, votes_clos=True)
@@ -51,7 +51,7 @@ async def test_another_shameless_starts_from_scratch(played, admin, bot, zoo, fa
     # et après un redémarrage, l'ancien message ne retrouve pas le nouveau vote
     bot._connection._view_store._views.clear()
     await bot.get_cog("ShamelessVotes").on_ready()
-    assert not (await click(bot, "vote:submit:1", user=101, message=50)).replies
+    assert not (await click(bot, "vote:dofd:1", "12", user=101, message=50)).replies
 
 
 @pytest.mark.parametrize("address", [OLD, OLD + "/", OLD.replace("ancien", "Ancien")])

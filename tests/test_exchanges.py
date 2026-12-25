@@ -1,6 +1,7 @@
-"""Secret Santa : tirage, exclusions, MP en échec, retry, anti double tirage, confidentialité,
-enregistrement des commandes et du /help. Aucun appel Discord réel : tout passe par des fakes."""
+"""Secret Santa et Secret Aid : tirage, exclusions, MP en échec, clôture, confidentialité, reprise de
+l'ancienne base, commandes et help. Aucun appel Discord réel : tout passe par des fakes."""
 import logging
+import random
 import sqlite3
 import sys
 from dataclasses import dataclass, field
@@ -10,13 +11,16 @@ import discord
 import pytest
 from discord.ext import commands
 
-import services.secret_santa as santa
-from services.secret_santa import (
+import services.exchanges as exchanges
+from services.exchanges import (
+    AID,
+    SANTA,
+    ExchangeError,
+    ExchangeStore,
     Participant,
-    SecretSantaStore,
+    check_pairs,
     collect_participants,
-    deliver_pending,
-    derangement,
+    draw_pairs,
     parse_message_url,
 )
 
@@ -26,8 +30,12 @@ YEAR = 2026
 
 
 @pytest.fixture(autouse=True)
-def no_send_delay(monkeypatch):
-    monkeypatch.setattr(santa, "SEND_DELAY_SECONDS", 0)
+def fast_sending(monkeypatch):
+    async def no_poster(_draw, _name, alt):
+        return SimpleNamespace(description=alt)
+
+    monkeypatch.setattr(exchanges, "SEND_DELAY_SECONDS", 0)
+    monkeypatch.setattr(exchanges, "affiche", no_poster)  # dessinées pour de vrai dans test_affiches.py
 
 
 # =========================
@@ -38,12 +46,17 @@ def http_error(cls):
     return cls(SimpleNamespace(status=403 if cls is discord.Forbidden else 500, reason="x"), "boom")
 
 
+def text_of(content, embed) -> str:
+    return "\n".join(filter(None, [content, *((embed.title, embed.description) if embed else ())]))
+
+
 @dataclass(eq=False)
 class FakeUser:
     id: int
     name: str = ""
     bot: bool = False
     dms: list = field(default_factory=list)
+    views: list = field(default_factory=list)
     failure: type | None = None
 
     def __post_init__(self):
@@ -57,10 +70,11 @@ class FakeUser:
     def mention(self):
         return f"<@{self.id}>"
 
-    async def send(self, content):
+    async def send(self, content=None, *, embed=None, file=None, view=None):
         if self.failure:
             raise http_error(self.failure)
-        self.dms.append(content)
+        self.dms.append(text_of(content, embed))
+        self.views.append(view)
 
 
 class FakeReaction:
@@ -124,14 +138,14 @@ class FakeInteraction:
             async def defer(self):
                 pass
 
-            async def edit_message(self, *, content=None, view=None):
-                outer.outputs.append((content, True))
+            async def edit_message(self, *, content=None, embed=None, view=None):
+                outer.outputs.append((text_of(content, embed), True))
 
         self.response = Response()
 
-    async def edit_original_response(self, *, content=None, view=None):
+    async def edit_original_response(self, *, content=None, embed=None, view=None):
         self.view = view
-        self.outputs.append((content, True))
+        self.outputs.append((text_of(content, embed), True))
 
     @property
     def texts(self):
@@ -149,10 +163,10 @@ class FakeAuthor:
     def __getattr__(self, name):
         return getattr(self._user, name)
 
-    async def send(self, content, view=None, **kw):
+    async def send(self, content=None, view=None, embed=None, **kw):
         if self._ctx.dm_closed:
             raise http_error(discord.Forbidden)
-        self._ctx.record("dm", content, view)
+        self._ctx.record("dm", text_of(content, embed), view)
 
 
 class FakePostChannel:
@@ -161,8 +175,8 @@ class FakePostChannel:
     def __init__(self):
         self.posts = []
 
-    async def send(self, content, **kw):
-        self.posts.append(content)
+    async def send(self, content=None, embed=None, **kw):
+        self.posts.append(text_of(content, embed))
 
 
 class FakeCtx:
@@ -183,8 +197,8 @@ class FakeCtx:
         if view is not None:
             self.views.append(view)
 
-    async def send(self, content=None, **kw):
-        self.record("channel", content)
+    async def send(self, content=None, embed=None, **kw):
+        self.record("channel", text_of(content, embed))
 
     def texts_in(self, where):
         return [text for w, text in self.outputs if w == where]
@@ -202,10 +216,10 @@ def make_users(n):
 async def bot(bot_settings, monkeypatch):
     instance = commands.Bot(command_prefix="$$", intents=discord.Intents.none())
     instance.settings = bot_settings
-    await instance.load_extension("cogs.secret_santa")
+    await instance.load_extension("cogs.exchanges")
     # Le module est rechargé à chaque test (décharger l'extension le retire de sys.modules) :
     # on patche celui que le cog utilise réellement.
-    cog_module = sys.modules["cogs.secret_santa"]
+    cog_module = sys.modules["cogs.exchanges"]
     monkeypatch.setattr(cog_module, "ORGANIZER_IDS", frozenset(range(1, 500)))
     monkeypatch.setattr(cog_module, "datetime", SimpleNamespace(now=lambda: SimpleNamespace(year=YEAR)))
     await instance.load_extension("commands.help")
@@ -222,6 +236,25 @@ async def bot(bot_settings, monkeypatch):
 @pytest.fixture
 def cog(bot):
     return bot.get_cog("SecretSanta")
+
+
+@pytest.fixture
+def aid(bot):
+    cog = bot.get_cog("SecretAid")
+    cog.store.set_enabled("aid", True)
+    return cog
+
+
+def latest(cog):
+    return cog.store.latest(cog.kind.key, GUILD_ID)
+
+
+def waiting(cog):
+    return [p.id for p in cog.store.people(latest(cog).id) if not p.sent]
+
+
+async def close(cog):
+    await cog.finish(latest(cog), "closed")
 
 
 def setup_server(bot, users, *, emoji="🎅", extra_reactors=(), can_read=True):
@@ -251,12 +284,7 @@ async def full_draw(cog, bot, users, **kw):
 
 def received(users):
     """{donneur: nom du destinataire} d'après les MP reçus (lecture dans le test uniquement)."""
-    out = {}
-    for user in users:
-        for dm in user.dms:
-            if "pour offrir un cadeau à" in dm:
-                out[user.id] = dm.split("**@")[1].split("**")[0]
-    return out
+    return {u.id: dm.split("**@")[-1].split("**")[0] for u in users for dm in u.dms if "tu offres un cadeau à" in dm}
 
 
 # =========================
@@ -266,7 +294,7 @@ def received(users):
 def test_ten_participants_give_ten_unique_assignments():
     ids = list(range(1, 11))
 
-    result = derangement(ids)
+    result = draw_pairs(ids)
 
     assert set(result) == set(ids)
     assert sorted(result.values()) == ids  # chacun reçoit exactement un cadeau
@@ -275,26 +303,42 @@ def test_ten_participants_give_ten_unique_assignments():
 def test_nobody_draws_themselves_over_many_draws():
     for _ in range(500):
         for n in (2, 3, 5, 10):
-            result = derangement(list(range(n)))
+            result = draw_pairs(list(range(n)))
             assert all(giver != receiver for giver, receiver in result.items())
 
 
 def test_two_participants_swap():
-    assert derangement([5, 9]) == {5: 9, 9: 5}
+    assert draw_pairs([5, 9]) == {5: 9, 9: 5}
 
 
-def test_derangement_needs_two_distinct_participants():
-    with pytest.raises(ValueError):
-        derangement([1])
-    with pytest.raises(ValueError):
-        derangement([1, 1])
+def test_a_draw_needs_two_distinct_participants():
+    for ids in ([1], [1, 1]):
+        with pytest.raises(ExchangeError):
+            draw_pairs(ids)
 
 
-def test_all_derangements_are_reachable():
-    # Sattolo ne produirait que les 2 cycles à 3 ; il y a bien 2 dérangements de 3 éléments,
-    # mais pour 4 il y en a 9 (6 cycles + 3 doubles échanges) : tous doivent sortir.
-    seen = {tuple(sorted(derangement([0, 1, 2, 3]).items())) for _ in range(1000)}
+def test_all_draws_are_reachable():
+    # 4 participants : 9 tirages possibles (6 boucles, 3 doubles échanges), tous doivent sortir
+    seen = {tuple(sorted(draw_pairs([0, 1, 2, 3]).items())) for _ in range(1000)}
     assert len(seen) == 9
+
+
+def test_forbidden_pairs_never_come_back_even_when_one_draw_is_left():
+    ids = list(range(8))
+    # tout est interdit sauf « chacun offre au suivant » : le hasard seul ne le trouverait presque jamais
+    forbidden = {(g, r) for g in ids for r in ids if r != (g + 1) % 8}
+    assert draw_pairs(ids, forbidden) == {g: (g + 1) % 8 for g in ids}
+
+    for seed in range(200):
+        rng = random.Random(seed)
+        old = {pair for _ in range(3) for pair in draw_pairs(ids, rng=rng).items()}
+        new = draw_pairs(ids, old, rng)
+        assert sorted(new.values()) == ids and not old & set(new.items()) and all(g != r for g, r in new.items())
+
+
+def test_an_impossible_draw_is_refused_with_a_way_out():
+    with pytest.raises(ExchangeError, match="Décoche"):
+        draw_pairs([1, 2, 3], {(1, 2), (1, 3)})
 
 
 # =========================
@@ -366,7 +410,7 @@ async def test_draw_command_lists_participants_privately_and_does_not_draw(cog, 
     assert not any(u.name in text for u in users for text in ctx.texts_in("channel"))  # pas dans le salon
     assert view is not None
     assert all(not u.dms for u in users)  # aucun MP de tirage avant confirmation
-    assert not cog.store.draw_exists(GUILD_ID, YEAR)
+    assert latest(cog) is None
 
 
 async def test_draw_needs_two_participants(cog, bot):
@@ -383,7 +427,7 @@ async def test_draw_with_closed_dms_explains_and_draws_nothing(cog, bot):
     await cog.draw.callback(cog, ctx, url, "🎅")
 
     assert "Ouvre tes MP" in ctx.texts[-1] and not ctx.views
-    assert not cog.store.draw_exists(GUILD_ID, YEAR)
+    assert latest(cog) is None
 
 
 async def test_cancel_sends_nothing(cog, bot):
@@ -393,7 +437,7 @@ async def test_cancel_sends_nothing(cog, bot):
     await view.cancel.callback(FakeInteraction(ctx.guild, users[0]))
 
     assert all(not u.dms for u in users)
-    assert not cog.store.draw_exists(GUILD_ID, YEAR)
+    assert latest(cog) is None
 
 
 async def test_confirmation_is_reserved_to_the_organizer(cog, bot):
@@ -440,8 +484,8 @@ async def test_confirmed_draw_sends_every_dm_with_the_right_format(cog, bot):
     assert len(gifts) == 10
     assert sorted(gifts.values()) == sorted(u.name for u in users)  # un cadeau reçu chacun
     assert all(gifts[u.id] != u.name for u in users)  # personne ne se tire
-    assert all(f"SECRET SANTA {YEAR}" in u.dms[0] and f"Salut {u.name} !" in u.dms[0] and "Garde son identité secrète" in u.dms[0] for u in users)
-    assert "10/10" in interaction.texts[-1]
+    assert all(f"Secret Santa {YEAR}" in u.dms[0] and "Garde le secret" in u.dms[0] for u in users)
+    assert "10 MP reçus sur 10" in interaction.texts[-1]
 
 
 async def test_double_execution_is_refused(cog, bot):
@@ -452,13 +496,13 @@ async def test_double_execution_is_refused(cog, bot):
 
     second_ctx, second_view = await prepare_draw(cog, bot, users)
 
-    assert second_view is None and "existe déjà" in second_ctx.texts[-1]
+    assert second_view is None and "encore en cours" in second_ctx.texts[-1]
     # Même en contournant la vérification amont (deux confirmations simultanées) :
-    text = await cog.execute_draw(GUILD_ID, ORGANIZER_ID, [Participant(u.id, u.name) for u in users])
-    assert "existe déjà" in text
+    with pytest.raises(ExchangeError, match="déjà en cours"):
+        await cog.create_draw(GUILD_ID, "Encore", [Participant(u.id, u.name) for u in users], [])
     assert [len(u.dms) for u in users] == dms_after_first
     assert received(users) == assignments_after_first
-    assert "4/4" in first.texts[-1]
+    assert "4 MP reçus sur 4" in first.texts[-1]
 
 
 async def test_double_click_on_confirm_draws_once(cog, bot):
@@ -483,35 +527,31 @@ async def test_failed_dm_keeps_assignments_and_never_redraws(cog, bot):
     interaction = await full_draw(cog, bot, users)
 
     result = interaction.texts[-1]
-    assert "4/5" in result and users[2].name in result and "MP fermés" in result
+    assert "4 MP reçus sur 5" in result and users[2].name in result and "MP fermés" in result
     assert "$$santa retry" in result  # le préfixe du bot, pas un slash
     assert len(received(users)) == 4
-    sent, waiting = cog.store.progress(GUILD_ID, YEAR)
-    assert sent == 4 and [w[0] for w in waiting] == [users[2].id]
-    assert cog.store.draw_exists(GUILD_ID, YEAR)
+    assert waiting(cog) == [users[2].id]
 
 
 async def test_retry_resends_only_failed_dms_without_new_draw(cog, bot):
     users = make_users(5)
     users[2].failure = discord.Forbidden
     await full_draw(cog, bot, users)
-    secret_row = sqlite3.connect(cog.store.db_path).execute(
-        "SELECT recipient_id, recipient_name FROM secret_santa_assignments WHERE giver_id = ?", (users[2].id,)
-    ).fetchone()
+    secret = f"Pseudo{cog.store.pairs(latest(cog).id)[users[2].id] - ORGANIZER_ID}"
     before = {u.id: list(u.dms) for u in users}
     users[2].failure = None  # l'utilisateur a rouvert ses MP
 
     retry = FakeCtx(FakeGuild(users), users[0])
     await cog.retry.callback(cog, retry)
 
-    assert "1/1" in retry.texts_in("dm")[-1]
-    assert users[2].dms and f"**@{secret_row[1]}**" in users[2].dms[0]  # l'attribution d'origine
+    assert "1 MP reçus sur 1" in retry.texts_in("dm")[-1]
+    assert users[2].dms and f"**@{secret}**" in users[2].dms[0]  # l'attribution d'origine
     assert all(u.dms == before[u.id] for u in users if u is not users[2])  # personne d'autre re-contacté
-    assert cog.store.progress(GUILD_ID, YEAR) == (5, [])
+    assert waiting(cog) == []
 
     again = FakeCtx(FakeGuild(users), users[0])
     await cog.retry.callback(cog, again)
-    assert "déjà été envoyés" in again.texts[-1] and len(users[2].dms) == 1
+    assert "déjà reçu" in again.texts[-1] and len(users[2].dms) == 1
 
 
 async def test_retry_is_reserved_to_the_organizer(cog, bot):
@@ -530,51 +570,109 @@ async def test_retry_is_reserved_to_the_organizer(cog, bot):
     assert not users[1].dms
 
 
-async def test_deliver_pending_survives_unknown_user(cog, bot):
+async def test_an_unknown_account_does_not_block_the_others(cog, bot):
     users = make_users(3)
-    await full_draw(cog, bot, users)
-    # un MP en attente dont le compte n'existe plus ne bloque pas les autres
-    with cog.store._conn() as conn:
-        conn.execute("UPDATE secret_santa_assignments SET sent_at = NULL, recipient_id = 5, recipient_name = 'x'")
+    bot.users_by_id.update({u.id: u for u in users})
+    fetch = bot.fetch_user
 
-    async def resolve(user_id):
+    async def fetch_user(user_id):
         if user_id == users[0].id:
             raise discord.NotFound(SimpleNamespace(status=404, reason="x"), "gone")
-        return users[user_id - ORGANIZER_ID]
+        return await fetch(user_id)
 
-    report = await deliver_pending(cog.store, resolve, GUILD_ID, YEAR)
+    bot.fetch_user = fetch_user
+    draw = await cog.create_draw(GUILD_ID, "Test", [Participant(u.id, u.name) for u in users], [])
+    report = await cog.send_gifts(draw)
 
     assert report.sent == 2 and [f[0] for f in report.failed] == [users[0].id]
+    assert cog.reports[GUILD_ID]["failed"] == [{"name": users[0].name, "reason": "compte introuvable"}]
 
 
 # =========================
 # CONFIDENTIALITÉ
 # =========================
 
-async def test_assignments_never_leak_in_responses_logs_or_database(cog, bot, caplog):
+async def test_pairs_are_kept_but_never_shown_before_the_draw_is_closed(cog, bot, caplog):
     users = make_users(10)
     users[4].failure = discord.Forbidden
     caplog.set_level(logging.DEBUG)
 
     draw = await full_draw(cog, bot, users)
-    status = FakeCtx(FakeGuild(users), users[0])
-    await cog.status.callback(cog, status)
-    failing_recipient = sqlite3.connect(cog.store.db_path).execute(
-        "SELECT recipient_name FROM secret_santa_assignments WHERE giver_id = ?", (users[4].id,)
-    ).fetchone()[0]
+    ctxs = []
+    for command, args in ((cog.status, ()), (cog.group, ()), (cog.info, ()), (cog.ask, ()), (cog.retry, ())):
+        ctxs.append(FakeCtx(FakeGuild(users), users[0]))
+        await command.callback(cog, ctxs[-1], *args)
+    hidden = FakeCtx(None, users[0])
+    await cog.show_pairs.callback(cog, hidden)
 
-    for text in draw.texts + status.texts:
-        assert "pour offrir un cadeau" not in text
-    final = draw.texts[-1] + status.texts[-1]
-    assert users[4].name in final and failing_recipient not in final.replace(users[4].name, "")
-    assert "pour offrir un cadeau" not in caplog.text
-    assert failing_recipient not in caplog.text.replace(users[4].name, "")
+    pairs = cog.store.pairs(latest(cog).id)
+    assert len(pairs) == 10  # en base, pour les tirages suivants
+    assert "je ne montre rien" in hidden.texts[-1] and not any(u.name in hidden.texts[-1] for u in users)
+    # Seul le nom de la personne aux MP fermés est cité, jamais celui à qui elle offre
+    everything = "\n".join([*draw.texts, *(text for ctx in ctxs for text in ctx.texts), caplog.text])
+    assert not any(u.name in everything for u in users if u is not users[4])
 
-    # En base : seules les attributions des MP en échec subsistent
-    rows = sqlite3.connect(cog.store.db_path).execute(
-        "SELECT giver_id, recipient_id FROM secret_santa_assignments WHERE recipient_id IS NOT NULL"
-    ).fetchall()
-    assert [r[0] for r in rows] == [users[4].id]
+    await close(cog)
+    shown = FakeCtx(None, users[0])
+    await cog.show_pairs.callback(cog, shown)
+    assert all(f"**{u.name}** a offert à **Pseudo{pairs[u.id] - ORGANIZER_ID}**" in shown.texts[-1] for u in users)
+
+
+async def test_a_cancelled_draw_forgets_its_pairs_and_warns_who_had_a_name(cog, bot):
+    users = make_users(4)
+    users[3].failure = discord.Forbidden
+    await full_draw(cog, bot, users)
+    draw = latest(cog)
+
+    await cog.finish(draw, "cancelled")
+    await cog.send_cancelled(draw)
+
+    assert cog.store.pairs(draw.id) == {} and latest(cog) is None
+    assert ["tirage annulé" in "".join(u.dms) for u in users] == [True, True, True, False]
+    users[3].failure = None
+    await full_draw(cog, bot, users)  # un nouveau tirage est possible tout de suite
+    assert latest(cog).name == f"Secret Santa {YEAR}"
+
+
+# =========================
+# SECRET AID, ET LES TIRAGES SUIVANTS
+# =========================
+
+async def test_the_next_draw_avoids_the_last_pairs_and_gets_its_own_name(cog, bot):
+    users = make_users(3)  # 2 tirages possibles seulement : éviter le premier impose l'autre
+    for _ in range(5):
+        await full_draw(cog, bot, users)
+        await close(cog)
+
+    first, second, *_ = (cog.store.pairs(d.id) for d in reversed(cog.store.draws(GUILD_ID, "santa")))
+    assert not set(first.items()) & set(second.items())
+    assert [d.name for d in cog.store.draws(GUILD_ID)][-3:] == [f"Secret Santa {YEAR} n°3", f"Secret Santa {YEAR} n°2", f"Secret Santa {YEAR}"]
+
+
+async def test_secret_aid_has_its_own_commands_texts_and_draws(cog, aid, bot):
+    users = make_users(4)
+    await full_draw(cog, bot, users)
+    guild, url = setup_server(bot, users, emoji="🌙")
+    ctx = FakeCtx(guild, users[0])
+
+    await aid.draw.callback(aid, ctx, url, "🌙")
+    await ctx.views[0].confirm.callback(FakeInteraction(guild, users[0]))
+
+    assert all(f"**Secret Aid {YEAR}**" in u.dms[-1] and "Garde le secret" in u.dms[-1] for u in users)
+    assert latest(aid).kind == "aid" and latest(cog).kind == "santa"  # les deux ouverts en même temps
+    help_text = "\n".join(f"{c.help} {c.extras}" for c in aid.walk_commands())
+    assert "aid draw" in help_text and "santa" not in help_text.lower() and "{cmd}" not in help_text
+    assert "santa draw" in str(cog.draw.extras)
+
+
+def test_secret_aid_starts_disabled_and_the_switches_are_separate(shameless_db_path):
+    store = ExchangeStore(str(shameless_db_path))
+    assert store.is_enabled("santa") and not store.is_enabled("aid")
+    store.set_enabled("santa", False)
+    store.set_enabled("aid", True)
+
+    restarted = ExchangeStore(str(shameless_db_path))
+    assert not restarted.is_enabled("santa") and restarted.is_enabled("aid")
 
 
 async def test_status_without_draw_and_with_progress(cog, bot):
@@ -586,8 +684,8 @@ async def test_status_without_draw_and_with_progress(cog, bot):
     await cog.status.callback(cog, after)
 
     assert "Aucun tirage" in before.texts[-1]
-    assert "3/3" in after.texts_in("dm")[-1]
-    assert not any("3/3" in text for text in after.texts_in("channel"))  # le salon ne reçoit qu'un accusé
+    assert "3 tirages reçus sur 3" in after.texts_in("dm")[-1]
+    assert not any("3 tirages" in text for text in after.texts_in("channel"))  # le salon ne reçoit qu'un accusé
 
 
 async def test_status_requires_permission(cog):
@@ -608,10 +706,8 @@ async def test_test_command_sends_the_test_dm_and_changes_no_state(cog):
 
     await cog.test.callback(cog, ctx, target)
 
-    assert target.dms == [santa.TEST_DM]
-    assert "accepté" in ctx.texts[-1]
-    assert not cog.store.draw_exists(GUILD_ID, YEAR)
-    assert cog.store.latest_draw(GUILD_ID) is None
+    assert len(target.dms) == 1 and "Aucun tirage" in target.dms[0]
+    assert "a reçu" in ctx.texts[-1] and latest(cog) is None
 
 
 async def test_test_command_defaults_to_the_caller(cog):
@@ -619,7 +715,7 @@ async def test_test_command_defaults_to_the_caller(cog):
 
     await cog.test.callback(cog, ctx, None)
 
-    assert ctx.texts_in("dm") == [santa.TEST_DM]  # envoyé à celui qui a lancé la commande
+    assert "Aucun tirage" in ctx.texts_in("dm")[0]  # envoyé à celui qui a lancé la commande
 
 
 @pytest.mark.parametrize("failure, expected", [(discord.Forbidden, "MP fermés"), (discord.HTTPException, "erreur Discord")])
@@ -664,9 +760,8 @@ async def test_info_previews_then_sends_to_every_participant_once(cog, bot):
     preview = await run_info(cog, users, confirm=False)
 
     (text,) = preview.texts_in("dm")  # l'aperçu part en MP à l'organisateur
-    for expected in ("Budget** : libre", "chaussette", "en main propre sur place ou par la poste", "dimanche 20 décembre, en vocal"):
-        assert expected in text
-    assert "24" not in text and "€" not in text
+    assert "Budget** : libre" in text and "en main propre ou par la poste" in text
+    assert "Révélation" not in text  # pas de date tant que personne ne l'a réglée
     assert not any(infos_received(users).values())  # rien n'est parti avant confirmation
 
     await run_info(cog, users)
@@ -700,8 +795,8 @@ async def test_info_never_reveals_or_changes_assignments(cog, bot):
     await run_info(cog, users)
 
     assert received(users) == gifts
-    assert all("pour offrir un cadeau" not in dm for u in users for dm in infos_received(users)[u.id])
-    assert cog.store.progress(GUILD_ID, YEAR) == (4, [])
+    assert all("tu offres un cadeau" not in dm for u in users for dm in infos_received(users)[u.id])
+    assert waiting(cog) == []
 
 
 async def test_info_needs_a_draw_and_authorization(cog, bot):
@@ -742,7 +837,7 @@ async def test_off_blocks_every_command_and_on_restores_them(cog, bot):
     status = FakeCtx(FakeGuild(users), users[0])
     await cog.status.callback(cog, status)
 
-    assert "réactivé" in on.texts[-1] and "3/3" in status.texts_in("dm")[-1]
+    assert "activé" in on.texts[-1] and "3 tirages" in status.texts_in("dm")[-1]
 
 
 async def test_off_and_on_are_restricted(cog):
@@ -750,15 +845,7 @@ async def test_off_and_on_are_restricted(cog):
         ctx = FakeCtx(FakeGuild([]), FakeUser(1), authorized=False)
         await command.callback(cog, ctx)
         assert "pas autorisé" in ctx.texts[-1]
-    assert cog.store.is_enabled()
-
-
-def test_disabled_state_survives_restart(shameless_db_path):
-    store = SecretSantaStore(str(shameless_db_path))
-    assert store.is_enabled()  # activé par défaut
-    store.set_enabled(False)
-
-    assert not SecretSantaStore(str(shameless_db_path)).is_enabled()
+    assert cog.store.is_enabled("santa")
 
 
 # =========================
@@ -768,7 +855,7 @@ def test_disabled_state_survives_restart(shameless_db_path):
 def test_commands_registered_on_the_bot_prefix_group(bot):
     group = bot.get_command("santa")
 
-    assert {c.name for c in group.commands} == {"test", "draw", "status", "retry", "info", "remind", "thanks", "ask", "on", "off"}
+    assert {c.name for c in group.commands} == {"test", "draw", "status", "retry", "info", "remind", "thanks", "ask", "close", "on", "off"}
     assert not bot.tree.get_commands()  # plus aucune slash command
     assert list(bot.get_command("santa draw").clean_params) == ["message_url", "emoji"]
     assert list(bot.get_command("santa test").clean_params) == ["user"]
@@ -782,8 +869,8 @@ class FakeHelpCtx:
         self.guild = SimpleNamespace(id=GUILD_ID) if guild else None
         self.sent = []
 
-    async def send(self, content):
-        self.sent.append(content)
+    async def send(self, content=None, embed=None):
+        self.sent.append(text_of(content, embed))
 
 
 async def test_help_lists_secret_santa_and_details_it(bot):
@@ -796,8 +883,8 @@ async def test_help_lists_secret_santa_and_details_it(bot):
 
     assert "santa" in "\n".join(overview.sent)
     text = "\n".join(detail.sent)
-    for expected in ("santa test", "santa draw <message_url> <emoji>", "santa status",
-                     "santa retry", "Exemple : `$$santa draw", "Permission", "Paramètres"):
+    for expected in ("santa test", "santa draw <lien_du_message> <emoji>", "santa status",
+                     "santa retry", "💡 `$$santa draw", "🔑", "✏️"):
         assert expected in text
     assert all(len(chunk) <= 2000 for chunk in overview.sent + detail.sent)
 
@@ -820,36 +907,67 @@ async def test_help_detail_of_a_subcommand_and_unknown_command(bot):
     await helper.help_command.callback(helper, sub, "santa", "retry")
     await helper.help_command.callback(helper, unknown, "nimportequoi")
 
-    assert "Organisateur du tirage uniquement" in sub.sent[0]
-    assert "`nimportequoi` n'existe pas" in unknown.sent[0]
-
-
-def test_secret_santa_extension_is_loaded_at_startup():
-    from main import EXTENSIONS
-
-    assert "cogs.secret_santa" in EXTENSIONS
+    assert "L'organisateur de ce tirage" in sub.sent[0]
+    assert "`$$nimportequoi` n'existe pas" in unknown.sent[0]
 
 
 # =========================
-# PERSISTANCE
+# PERSISTANCE ET REPRISE DE L'ANCIENNE BASE
 # =========================
 
-def test_state_survives_restart_and_draw_stays_unique(shameless_db_path):
-    people = [Participant(i, f"p{i}") for i in range(1, 5)]
-    first = SecretSantaStore(str(shameless_db_path))
-    assert first.create_draw(GUILD_ID, YEAR, 1, people, derangement([p.id for p in people]))
+PEOPLE = [Participant(i, f"p{i}") for i in range(1, 5)]
+RING = {1: 2, 2: 3, 3: 4, 4: 1}
 
-    restarted = SecretSantaStore(str(shameless_db_path))
 
-    assert restarted.draw_exists(GUILD_ID, YEAR)
-    assert len(restarted.pending(GUILD_ID, YEAR)) == 4
-    assert not restarted.create_draw(GUILD_ID, YEAR, 2, people, derangement([p.id for p in people]))
-    assert restarted.latest_draw(GUILD_ID) == (YEAR, 1)  # l'organisateur d'origine est conservé
+def test_state_survives_restart_and_only_one_draw_stays_open(shameless_db_path):
+    first = ExchangeStore(str(shameless_db_path))
+    draw_id = first.create("santa", GUILD_ID, "A", PEOPLE, RING, organizer_id=1)
+
+    restarted = ExchangeStore(str(shameless_db_path))
+
+    assert restarted.pairs(draw_id) == RING
+    assert restarted.create("santa", GUILD_ID, "B", PEOPLE, RING) is None  # rien d'écrit
+    assert restarted.create("aid", GUILD_ID, "C", PEOPLE, RING) and restarted.create("santa", 2000, "D", PEOPLE, RING)
+    assert restarted.latest("santa", GUILD_ID).organizer_id == 1
     assert (shameless_db_path.stat().st_mode & 0o077) == 0
 
 
+def test_the_old_santa_tables_are_imported_once_with_what_is_left_of_the_pairs(shameless_db_path):
+    with sqlite3.connect(shameless_db_path) as conn:
+        conn.executescript("""
+            CREATE TABLE secret_santa_draws (guild_id, year, organizer_id, created_at);
+            CREATE TABLE secret_santa_assignments (guild_id, year, giver_id, giver_name, recipient_id, recipient_name, sent_at);
+            CREATE TABLE secret_santa_reveals (guild_id, year, giver_id, recipient_id, answered_at);
+            CREATE TABLE secret_santa_settings (key, value);
+            INSERT INTO secret_santa_settings VALUES ('enabled', '0');
+            INSERT INTO secret_santa_draws VALUES (1000, 2025, 1, 5), (1000, 2026, 1, 9);
+            INSERT INTO secret_santa_assignments VALUES (1000, 2025, 1, 'p1', NULL, NULL, 6), (1000, 2026, 1, 'p1', NULL, NULL, 10),
+                (1000, 2026, 2, 'p2', 1, 'p1', NULL), (1000, 2026, 3, 'p3', NULL, NULL, 10);
+            INSERT INTO secret_santa_reveals VALUES (1000, 2026, 1, 3, 20);
+        """)
+
+    for _ in range(2):  # le second démarrage n'importe rien de plus
+        store = ExchangeStore(str(shameless_db_path))
+
+    new, old = store.draws(GUILD_ID)
+    assert (new.name, new.status, old.name, old.status) == ("Secret Santa 2026", "open", "Secret Santa 2025", "closed")
+    assert "20 décembre" in new.date and not store.is_enabled("santa")
+    assert store.pairs(new.id) == {1: 3, 2: 1}  # déclaré par p1, MP de p2 en échec, p3 perdu
+    assert [(p.sent, p.known, p.declared) for p in store.people(new.id)] == [(True, True, True), (False, True, False), (True, False, True)]
+
+
+def test_hand_typed_pairs_must_be_possible(shameless_db_path):
+    store = ExchangeStore(str(shameless_db_path))
+    people = store.people(store.create("santa", GUILD_ID, "Avant", PEOPLE, {}, manual=True))
+
+    check_pairs(people, {1: 2, 2: 1, 3: None})
+    for pairs, reason in (({1: 1}, "s'offrir"), ({1: 2, 3: 2}, "tous les deux à p2"), ({1: 77}, "ne participait pas"), ({77: 1}, "ne participait pas")):
+        with pytest.raises(ExchangeError, match=reason):
+            check_pairs(people, pairs)
+
+
 def test_organizers_file_lists_only_valid_discord_ids():
-    from cogs.secret_santa import load_organizer_ids
+    from cogs.exchanges import load_organizer_ids
 
     ids = load_organizer_ids()
 
@@ -869,12 +987,12 @@ async def test_remind_previews_participants_then_sends_only_after_confirmation(c
     await cog.remind.callback(cog, ctx, 13)
 
     (preview,) = ctx.texts_in("dm")
-    assert all(u.name in preview for u in users) and "dans **13 jours**" in preview
-    assert all(not any("Rappel" in dm for dm in u.dms) for u in users)  # rien avant confirmation
+    assert all(u.name in preview for u in users) and "dans 13 jours" in preview
+    assert all(not any("dans 13 jours" in dm for dm in u.dms) for u in users)  # rien avant confirmation
 
     await ctx.views[0].confirm.callback(FakeInteraction(ctx.guild, users[0]))
 
-    assert all("Rappel" in u.dms[-1] and "dans **13 jours**" in u.dms[-1] for u in users)
+    assert all("L'échange, c'est dans 13 jours" in u.dms[-1] for u in users)
     assert received(users) == gifts  # aucune attribution touchée
 
 
@@ -915,7 +1033,7 @@ def labels(view):
 
 async def open_panel(cog, users, user=None, **kw):
     ctx = FakeCtx(FakeGuild(users), user or users[0], **kw)
-    await cog.santa_group.callback(cog, ctx)
+    await cog.group.callback(cog, ctx)
     return ctx
 
 
@@ -935,7 +1053,7 @@ async def test_panel_only_offers_what_makes_sense_now(cog, bot):
 
     assert labels(before.views[0]) == ["Tirage", "Tester les MP", "Désactiver"]
     assert "Tirage" not in labels(organizer.views[0]) and "Relancer les échecs" in labels(organizer.views[0])
-    assert "2/3" in organizer.texts_in("dm")[0] and users[1].name in organizer.texts_in("dm")[0]
+    assert "2 tirages reçus sur 3" in organizer.texts_in("dm")[0] and users[1].name in organizer.texts_in("dm")[0]
     assert "Relancer les échecs" not in labels(other.views[0])
 
 
@@ -957,78 +1075,105 @@ async def test_panel_button_runs_the_command_in_dm_and_refreshes(cog, bot):
 
     interaction = await click(ctx, ctx.views[0], "Relancer les échecs")
 
-    assert "1/1" in ctx.texts_in("dm")[-1] and len(users[1].dms) == 1
+    assert "1 MP reçus sur 1" in ctx.texts_in("dm")[-1] and len(users[1].dms) == 1
     assert len(ctx.texts_in("channel")) == 1  # rien de plus dans le salon que l'accusé d'ouverture
-    assert "3/3" in interaction.texts[-1] and "Relancer les échecs" not in labels(interaction.view)
+    assert "3 tirages reçus sur 3" in interaction.texts[-1] and "Relancer les échecs" not in labels(interaction.view)
 
 
 async def test_panel_toggles_off_then_on(cog, bot):
     ctx = await open_panel(cog, make_users(2))
 
     off = await click(ctx, ctx.views[0], "Désactiver")
-    assert labels(off.view) == ["Réactiver"] and not cog.store.is_enabled()
+    assert labels(off.view) == ["Activer"] and not cog.store.is_enabled("santa")
 
-    await click(ctx, off.view, "Réactiver")
-    assert cog.store.is_enabled()
+    await click(ctx, off.view, "Activer")
+    assert cog.store.is_enabled("santa")
 
 
 async def test_draw_modal_leads_to_the_usual_confirmation(cog, bot):
     users = make_users(3)
     guild, url = setup_server(bot, users)
     ctx = FakeCtx(guild, users[0])
-    await cog.santa_group.callback(cog, ctx)
-    modal = sys.modules["cogs.secret_santa"].DrawModal(ctx.views[0])
+    await cog.group.callback(cog, ctx)
+    modal = sys.modules["cogs.exchanges"].DrawModal(ctx.views[0])
     modal.url._value, modal.emoji._value = url, "🎅"
 
     await modal.on_submit(FakeInteraction(guild, users[0]))
 
-    assert "3 participants" in ctx.texts_in("dm")[-1] and not cog.store.draw_exists(GUILD_ID, YEAR)
+    assert "3 participants" in ctx.texts_in("dm")[-1] and latest(cog) is None
 
 
 async def test_answer_in_a_channel_is_refused(cog, bot):
     users = make_users(2)
     with pytest.raises(commands.PrivateMessageOnly):
-        await cog.santa_group.callback(cog, FakeCtx(FakeGuild(users), users[0]), 1)
+        await cog.group.callback(cog, FakeCtx(FakeGuild(users), users[0]), 1)
 
 
 # =========================
 # APRÈS L'ÉCHANGE : QUI AVAIT QUI
 # =========================
 
-async def test_ask_then_answers_then_pairs_for_organizer_only(cog, bot):
+async def imported_draw(cog, users):
+    """Un tirage d'avant : tout le monde a reçu son MP, mais le bot n'a gardé aucun binôme."""
+    cog.bot.users_by_id.update({u.id: u for u in users})
+    draw_id = cog.store.create("santa", GUILD_ID, "Secret Santa 2026", [Participant(u.id, u.name) for u in users], {})
+    for user in users:
+        cog.store.mark_sent(draw_id, user.id)
+    return cog.store.draw(draw_id)
+
+
+async def test_the_question_is_answered_by_menu_or_number_and_can_be_corrected(cog, aid, bot):
     users = make_users(3)
-    await full_draw(cog, bot, users)
+    draw = await imported_draw(cog, users)
     ctx = FakeCtx(FakeGuild(users), users[0])
     await cog.ask.callback(cog, ctx)
     await ctx.views[0].confirm.callback(FakeInteraction(ctx.guild, users[0]))
 
-    question = users[1].dms[-1]
-    assert "`1` Pseudo0" in question and "`3` Pseudo2" in question and "$$santa <numéro>" in question
+    assert "À qui as-tu offert" in users[1].dms[-1]
+    (select,) = users[1].views[-1].children
+    assert [o.label for o in select.options] == ["Pseudo0", "Pseudo1", "Pseudo2"]
 
-    answers = {}
-    for giver, number in ((users[0], 2), (users[1], 3), (users[1], 1)):  # users[1] se corrige
+    async def choose(giver, value):
+        click = FakeInteraction(None, giver)
+        click.data = {"custom_id": select.custom_id, "values": [value]}
+        for listener in (cog, aid):  # les deux cogs entendent le clic, un seul répond
+            await listener.on_interaction(click)
+        (text,) = click.texts
+        return text
+
+    assert "Pseudo2" in await choose(users[1], "3")
+    assert "Pseudo0" in await choose(users[1], "1")  # corrigé
+    assert "c'est toi" in await choose(users[2], "3")
+    assert "ne participais pas" in await choose(FakeUser(77), "1")
+    for giver, number, expected in ((users[0], 2, "Pseudo1"), (users[2], 9, "invalide")):
         answer = FakeCtx(None, giver)
-        await cog.santa_group.callback(cog, answer, number)
-        answers[giver.id] = answer.texts[-1]
-    me = FakeCtx(None, users[2])
-    await cog.santa_group.callback(cog, me, 3)  # soi-même
-    out_of_range = FakeCtx(None, users[2])
-    await cog.santa_group.callback(cog, out_of_range, 9)
+        await cog.group.callback(cog, answer, number)
+        assert expected in answer.texts[-1]
 
-    assert "Pseudo0" in answers[users[1].id] and "toi" in me.texts[-1] and "invalide" in out_of_range.texts[-1]
-
-    pairs = FakeCtx(None, users[0])
-    await cog.santa_pairs.callback(cog, pairs)
-    text = pairs.texts[-1]
-    assert "2/3" in text and "Pseudo0 → Pseudo1" in text and "Pseudo1 → Pseudo0" in text
-    assert "Pas encore répondu : Pseudo2" in text
-
-    denied = FakeCtx(None, users[1], authorized=False)
-    await cog.santa_pairs.callback(cog, denied)
-    assert "pas autorisé" in denied.texts[-1]
+    assert cog.store.pairs(draw.id) == {1: 2, 2: 1}
 
 
-async def test_santa_answer_from_non_participant(cog, bot):
+async def test_nobody_can_overwrite_a_pair_the_bot_drew(cog, bot):
+    users = make_users(3)
+    await full_draw(cog, bot, users)
+    before = cog.store.pairs(latest(cog).id)
+
+    answer = FakeCtx(None, users[0])
+    await cog.group.callback(cog, answer, 2)
+
+    assert "je le sais déjà" in answer.texts[-1] and cog.store.pairs(latest(cog).id) == before
+
+
+async def test_answer_from_non_participant(cog, bot):
     stranger = FakeCtx(None, FakeUser(77))
-    await cog.santa_group.callback(cog, stranger, 1)
+    await cog.group.callback(cog, stranger, 1)
     assert "aucun Secret Santa" in stranger.texts[-1]
+
+
+async def test_a_custom_message_only_reaches_the_chosen_people(cog, bot):
+    users = make_users(3)
+    await full_draw(cog, bot, users)
+
+    await cog.send_message(latest(cog), "message", {"content": "Rendez-vous à 20 h"}, {users[1].id})
+
+    assert [u.dms[-1] == "Rendez-vous à 20 h" for u in users] == [False, True, False]

@@ -25,6 +25,7 @@ from tests.fakes import (
     joueur_pronostique,
     load_pronostics,
     pronostic_evalue,
+    said,
     series_pronostics,
     teams_formed,
 )
@@ -39,16 +40,9 @@ def pronostics_settings(settings, channel=PRONOSTICS):
     return replace(settings, pronostics_channel_id=channel, pronostics_reconcile_seconds=0)
 
 
-def embed_text(embed):
-    parts = [embed.title or "", embed.description or "", embed.footer.text or ""]
-    parts += [f.name + "\n" + f.value for f in embed.fields]
-    return "\n".join(parts)
-
-
-def result_embeds(channel, label):
-    """Les annonces de résultat d'un titre (elles arrivent séparément)."""
-    title = f"🎯 Pronostics — {label}"
-    return [m for m in channel.sent if m.get("embed") and m["embed"].title == title]
+def result_messages(channel, label):
+    """Les messages de résultats qui donnent ce titre."""
+    return [m for m in channel.sent if "vu juste" in said(m) and f"{label}**" in said(m)]
 
 
 @pytest.fixture
@@ -158,8 +152,8 @@ async def test_the_open_game_is_proposed_to_spectators_when_the_series_forms(
 
     sent = pronostics_guild.get_channel(PRONOSTICS).sent
     assert len(sent) == 1
-    text = embed_text(sent[0]["embed"])
-    assert "Game 1" in text
+    text = said(sent[0])
+    assert "game 1" in text
     assert "A1" in text and "B5" in text  # la composition courante est proposée
     assert sent[0]["view"] is not None  # un bulletin cliquable
     assert fake_api.calls[0].path == "/bot/series/5/pronostics"  # aperçu récupéré côté API
@@ -257,7 +251,7 @@ async def test_a_spectator_builds_a_pronostic_that_is_transmitted_to_the_api(
         "dofdPlayerId": 21,
     }
     assert interaction.replies[-1]["ephemeral"] is True
-    assert "enregistré" in interaction.content
+    assert "Équipe A" in interaction.content and "B1" in interaction.content
 
 
 async def test_the_player_menu_updates_the_dofd(
@@ -266,7 +260,7 @@ async def test_the_player_menu_updates_the_dofd(
     _cog, _client, view = await open_bulletin(pronostics_guild, fake_bot, shameless_settings, fake_api, make_client, post_event)
     interaction = FakeInteraction(user=FakeMember(500, name="Alice"))
 
-    await choose(view, view.dofd.custom_id, interaction, ["21"])
+    await choose(view, view.children[-1].custom_id, interaction, ["21"])
 
     assert put_payloads(fake_api)[-1] == {
         "pronostiqueurDiscordId": "500",
@@ -311,7 +305,7 @@ async def test_a_pronostic_submitted_after_the_game_started_is_refused(
     await view.select_winner(interaction, "A")
 
     assert put_payloads(fake_api) == []
-    assert "verrouill" in interaction.content
+    assert "fermés" in interaction.content
 
 
 @pytest.mark.parametrize(
@@ -395,12 +389,12 @@ async def test_the_winner_answer_is_announced_as_soon_as_the_game_completes(
     await post_event(client, game_completed(game_id=1, series_id=5, winner="A"))
 
     channel = pronostics_guild.get_channel(PRONOSTICS)
-    winner = result_embeds(channel, "Vainqueur")
+    winner = result_messages(channel, "Victoire de l'Équipe A")
     assert len(winner) == 1
-    text = embed_text(winner[0]["embed"])
-    assert "Team A" in text and "Alice" in text and "Bob" not in text  # seul Alice a vu juste
-    assert result_embeds(channel, "GROSSE MERDE") == []  # pas encore connu
-    assert any("Game 2" in (m["embed"].title or "") for m in channel.sent)  # Game suivante proposée
+    text = said(winner[0])
+    assert "Alice" in text and "Bob" not in text  # seul Alice a vu juste
+    assert result_messages(channel, "GROSSE MERDE") == []  # pas encore connu
+    assert any("gagne la game 2" in said(m) for m in channel.sent)  # Game suivante proposée
 
 
 async def test_the_dofd_is_announced_once_the_votes_close(
@@ -414,15 +408,16 @@ async def test_the_dofd_is_announced_once_the_votes_close(
     fake_api.game_pronostics[1] = EVERYTHING_KNOWN  # les votes sont clos
     await cog.reconcile_pronostics()
 
-    dofd = result_embeds(channel, "GROSSE MERDE")
+    dofd = result_messages(channel, "GROSSE MERDE")
     assert len(dofd) == 1
-    dofd_text = embed_text(dofd[0]["embed"])
+    dofd_text = said(dofd[0])
     assert "B1" in dofd_text and "Alice" in dofd_text and "Bob" not in dofd_text
     # aucun point, aucun classement, aucun titre Doyen
-    assert "point" in dofd_text and "classement" in dofd_text and "Doyen" not in dofd_text
+    assert "Doyen" not in dofd_text and "⏳" not in dofd_text
+    assert len(result_messages(channel, "Victoire de l'Équipe A")) == 1  # le même message, complété
 
     await cog.reconcile_pronostics()  # re-vérification : rien n'est ré-annoncé
-    assert len(result_embeds(channel, "GROSSE MERDE")) == 1
+    assert len(result_messages(channel, "GROSSE MERDE")) == 1
 
 
 async def test_a_game_without_pronostics_result_is_acknowledged(
@@ -433,7 +428,7 @@ async def test_a_game_without_pronostics_result_is_acknowledged(
     response = await post_event(client, game_completed(game_id=1, series_id=5, winner="A"))
 
     assert response.json()["status"] == "processed"
-    assert result_embeds(pronostics_guild.get_channel(PRONOSTICS), "Vainqueur") == []
+    assert result_messages(pronostics_guild.get_channel(PRONOSTICS), "Victoire de l'Équipe A") == []
 
 
 async def test_a_transient_api_failure_lets_shameless_retry_the_results_once(
@@ -449,7 +444,7 @@ async def test_a_transient_api_failure_lets_shameless_retry_the_results_once(
     fake_api.status = None
     retry = await post_event(client, game_completed(game_id=1, series_id=5, winner="A"))
     assert retry.json()["status"] == "processed"
-    assert len(result_embeds(pronostics_guild.get_channel(PRONOSTICS), "Vainqueur")) == 1
+    assert len(result_messages(pronostics_guild.get_channel(PRONOSTICS), "Victoire de l'Équipe A")) == 1
 
 
 async def test_the_proposal_survives_a_restart_without_republishing(
@@ -481,15 +476,14 @@ async def test_a_restart_reopens_the_bulletin_of_the_next_game_left_open(
     await load_pronostics(fake_bot, settings, api=api_client(fake_api))
     await post_event(await make_client(settings=settings), teams_formed(series_id=5))
     channel = pronostics_guild.get_channel(PRONOSTICS)
-    assert [m["embed"].title for m in channel.sent] == ["🎯 Pronostics — Game 1"]
+    assert len(channel.sent) == 1
 
     # pendant l'arrêt, la Game 1 s'est lancée/terminée : la Game 2 est ouverte aux pronostics
     fake_api.series_pronostics[5] = series_pronostics(series_id=5, game_number=2)
     rebooted = FakeBot(guilds=[pronostics_guild])
     await load_pronostics(rebooted, settings, api=api_client(fake_api))
 
-    titles = [m["embed"].title for m in channel.sent]
-    assert titles == ["🎯 Pronostics — Game 1", "🎯 Pronostics — Game 2"]  # le bulletin ouvert est republié
+    assert ["gagne la game 1" in said(channel.sent[0]), "gagne la game 2" in said(channel.sent[1])] == [True, True]  # le bulletin ouvert est republié
     assert rebooted.views  # et sa vue persistante est réenregistrée pour rester cliquable
 
 
@@ -504,15 +498,15 @@ async def test_a_restart_announces_the_results_that_became_available_while_the_b
     await post_event(client, teams_formed(series_id=5))
     await post_event(client, game_completed(game_id=1, series_id=5, winner="A"))
     channel = pronostics_guild.get_channel(PRONOSTICS)
-    assert len(result_embeds(channel, "Vainqueur")) == 1
-    assert result_embeds(channel, "GROSSE MERDE") == []  # votes encore ouverts
+    assert len(result_messages(channel, "Victoire de l'Équipe A")) == 1
+    assert result_messages(channel, "GROSSE MERDE") == []  # votes encore ouverts
 
     # les votes se clôturent pendant l'arrêt : au redémarrage, le DOFD est annoncé
     fake_api.game_pronostics[1] = EVERYTHING_KNOWN
     rebooted = FakeBot(guilds=[pronostics_guild])
     await load_pronostics(rebooted, settings, api=api_client(fake_api))
 
-    assert len(result_embeds(channel, "GROSSE MERDE")) == 1
+    assert len(result_messages(channel, "GROSSE MERDE")) == 1
 
 
 async def test_results_pending_when_the_function_is_cut_never_come_out_later(
@@ -529,4 +523,21 @@ async def test_results_pending_when_the_function_is_cut_never_come_out_later(
     await cog.reconcile_pronostics()
     await cog.on_ready()
 
-    assert result_embeds(pronostics_guild.get_channel(PRONOSTICS), "GROSSE MERDE") == []
+    assert result_messages(pronostics_guild.get_channel(PRONOSTICS), "GROSSE MERDE") == []
+
+
+async def test_a_deleted_result_message_is_posted_again_with_both_answers(
+    pronostics_guild, fake_bot, shameless_settings, fake_api, make_client, post_event
+):
+    fake_api.game_pronostics[1] = WINNER_KNOWN_ONLY
+    cog, client = await started_series(pronostics_guild, fake_bot, shameless_settings, fake_api, make_client, post_event)
+    await post_event(client, game_completed(game_id=1, series_id=5, winner="A"))
+    channel = pronostics_guild.get_channel(PRONOSTICS)
+    first = next(i for i, m in enumerate(channel.sent) if "vu juste" in said(m))
+    channel.sent[first] = None  # supprimé à la main
+
+    fake_api.game_pronostics[1] = EVERYTHING_KNOWN
+    await cog.reconcile_pronostics()
+
+    text = said(channel.sent[-1])
+    assert "Victoire de l'Équipe A" in text and "GROSSE MERDE" in text

@@ -8,13 +8,15 @@ exactement ceux qui ne peuvent PAS pronostiquer.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import Any
 
 import discord
 
+from services.affiches import carte
 from services.shameless_pronostics_store import TITLE_DOFD, TITLE_EQUIPE
-from services.shameless_recap import GOLD
 
 TEAM_KEYS = ("A", "B")
+TEAM_EMOJIS = {"A": "🔵", "B": "🔴"}
 _NO_CHOICE = "-"
 
 
@@ -99,46 +101,40 @@ def composition_of(preview: object, series_id: int) -> Composition | None:
     )
 
 
-def pronostics_embed(composition: Composition) -> discord.Embed:
+async def pronostics_message(composition: Composition, view: discord.ui.View) -> dict[str, Any]:
     """Le bulletin proposé aux Spectateurs avant la Game."""
-    embed = discord.Embed(
-        title=f"🎯 Pronostics — Game {composition.game_number}",
-        colour=GOLD,
-        description=(
-            "Devine l'équipe gagnante et la GROSSE MERDE de la prochaine Game.\n"
-            "Choisis dans les menus ci-dessous : ton pronostic est transmis aussitôt."
-        ),
+    text = "\n".join(
+        f"{TEAM_EMOJIS[team]} **Équipe {team}** : {', '.join(p.prenom for p in composition.team_players(team))}" for team in TEAM_KEYS
     )
-    for team in TEAM_KEYS:
-        names = "\n".join(f"• {p.prenom}" for p in composition.team_players(team))
-        if names:
-            embed.add_field(name=f"Team {team}", value=names, inline=True)
-    embed.set_footer(text="Verrouillé au lancement de la Game — ni point ni classement.")
-    return embed
+    return await carte("pronostics", f"Qui gagne la game {composition.game_number} ?", "Réservé aux spectateurs", text, view)
 
 
-def result_embed(title: str, result: dict, winner: str | None = None) -> discord.Embed:
-    """L'annonce d'un titre évalué : la bonne réponse et qui l'a vue juste."""
-    if title == TITLE_EQUIPE:
-        label = "Vainqueur"
-        answer = _winner_answer(result, winner)
-    else:
-        label = "GROSSE MERDE"
-        answer = ", ".join(_correct_players(result, TITLE_DOFD)) or "aucun Joueur"
+def results_text(titles: list[str], result: dict, winner: str | None = None) -> str:
+    """Les titres déjà connus, et qui les a vus juste. Le vote se ferme après la Game : il complète le message."""
+    lines = []
+    for title in titles:
+        if title == TITLE_EQUIPE:
+            answer = f"🏆 **{_winner_answer(result, winner)}**"
+        else:
+            players = ", ".join(_correct_players(result, TITLE_DOFD))
+            answer = f"💩 **{players} en GROSSE MERDE**" if players else "💩 **GROSSE MERDE**"
+        lines.append(f"{answer} : {', '.join(_correct_predictors(result, title)) or 'personne'}")
+    if TITLE_DOFD not in titles:
+        lines.append("-# ⏳ La GROSSE MERDE arrive à la fin du vote.")
+    return "\n".join(lines)
 
-    predictors = _correct_predictors(result, title)
-    embed = discord.Embed(
-        title=f"🎯 Pronostics — {label}",
-        colour=GOLD,
-        description=f"Réponse : **{answer}**",
-    )
-    embed.add_field(
-        name="Bonnes prédictions",
-        value=", ".join(predictors) if predictors else "personne",
-        inline=False,
-    )
-    embed.set_footer(text="Ni point ni classement : juste la satisfaction d'avoir vu juste.")
-    return embed
+
+async def results_message(titles: list[str], result: dict, winner: str | None = None) -> dict[str, Any]:
+    number = result.get("gameNumber")
+    return await carte("bonnes_reponses", "Ils avaient vu juste", f"Pronostics de la game{f' {number}' if number else ''}",
+                       results_text(titles, result, winner))
+
+
+def confirmation(composition: Composition, choice: PronosticChoice) -> str:
+    parts = [f"victoire de l'**Équipe {choice.equipe_gagnante}**"] if choice.equipe_gagnante else []
+    name = next((p.prenom for p in composition.players if p.player_id == choice.dofd_player_id), None)
+    parts += [f"**{name}** en GROSSE MERDE"] if name else []
+    return f"🎯 Pronostic compté : {', '.join(parts)}." if parts else "🗑️ Pronostic retiré."
 
 
 def _pronostics(result: dict) -> list[dict]:
@@ -172,13 +168,13 @@ def _correct_players(result: dict, title: str) -> list[str]:
 
 def _winner_answer(result: dict, winner: str | None) -> str:
     if winner in TEAM_KEYS:
-        return f"Team {winner}"
+        return f"Victoire de l'Équipe {winner}"
     # re-vérification tardive sans l'event : on déduit des pronostics corrects
     for pronostic in _pronostics(result):
         choice = _correct_choice(pronostic, TITLE_EQUIPE)
         if choice and choice.get("equipe") in TEAM_KEYS:
-            return f"Team {choice['equipe']}"
-    return "inconnu"
+            return f"Victoire de l'Équipe {choice['equipe']}"
+    return "Vainqueur"
 
 
 def _correct_predictors(result: dict, title: str) -> list[str]:
@@ -200,10 +196,9 @@ class PronosticsView(discord.ui.View):
         self._on_submit = on_submit
         self._choices: dict[int, PronosticChoice] = {}
         prefix = f"pronostics:{key or composition.series_id}:{composition.game_number}"
-        self.winner = _WinnerSelect(self, f"{prefix}:winner")
-        self.dofd = _PlayerSelect(self, f"{prefix}:dofd", "GROSSE MERDE pronostiquée")
-        for item in (self.winner, self.dofd):
-            self.add_item(item)
+        for team in TEAM_KEYS:
+            self.add_item(_TeamButton(self, f"{prefix}:{team}", team))
+        self.add_item(_PlayerSelect(self, f"{prefix}:dofd", "💩 Et LA GROSSE MERDE ?"))
 
     async def select_winner(self, interaction, equipe_gagnante: str | None) -> None:
         await self._update(interaction, equipe_gagnante=equipe_gagnante)
@@ -223,23 +218,16 @@ def _selected(values: list[str]) -> str | None:
     return None if value == _NO_CHOICE else value
 
 
-class _WinnerSelect(discord.ui.Select):
-    def __init__(self, view: PronosticsView, custom_id: str):
+class _TeamButton(discord.ui.Button):
+    def __init__(self, view: PronosticsView, custom_id: str, team: str):
         super().__init__(
-            placeholder="Équipe gagnante",
-            custom_id=custom_id,
-            min_values=1,
-            max_values=1,
-            options=[
-                discord.SelectOption(label="Team A", value="A"),
-                discord.SelectOption(label="Team B", value="B"),
-                discord.SelectOption(label="Aucune prédiction", value=_NO_CHOICE),
-            ],
+            label=f"Équipe {team}", emoji=TEAM_EMOJIS[team], custom_id=custom_id,
+            style=discord.ButtonStyle.primary if team == "A" else discord.ButtonStyle.danger,
         )
-        self._view = view
+        self._bulletin, self._team = view, team
 
     async def callback(self, interaction):
-        await self._view.select_winner(interaction, _selected(self.values))
+        await self._bulletin.select_winner(interaction, self._team)
 
 
 class _PlayerSelect(discord.ui.Select):

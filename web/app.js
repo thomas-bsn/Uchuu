@@ -1,10 +1,11 @@
 const $ = (id) => document.getElementById(id);
 const REFRESH_MS = 15000;
-const VIEWS = ["accueil", "modules", "shameless", "commandes", "journal", "reglages", "serveur"];
+const VIEWS = ["accueil", "shameless", "santa", "aid", "troll", "commandes", "journal", "reglages", "serveur"];
 const DAYS = 14;
 const LEVELS = { INFO: "", WARNING: "Alerte", ERROR: "Erreur", CRITICAL: "Erreur" };
-const GROUPS = { santa: "Secret Santa", troll: "Troll" };
-const GROUP_ICONS = { "Secret Santa": "gift", Troll: "laugh" };
+const EXCHANGES = { santa: "Secret Santa", aid: "Secret Aid" };
+const GROUPS = { ...EXCHANGES, troll: "Troll" };
+const GROUP_ICONS = { "Secret Santa": "gift", "Secret Aid": "moon", Troll: "laugh" };
 let state = null;
 let noticeTimer;
 
@@ -115,23 +116,24 @@ function voiceCount(guild) {
 const guildLink = (guild) => el("li", {}, el("a", { href: `#serveur/${guild.id}` },
   guildIcon(guild), el("span", { className: "grow", textContent: guild.name }), voiceCount(guild)));
 
-function santaMeter({ year, sent, total }) {
-  return el("div", { className: "meter" },
-    `${sent} MP envoyés sur ${total}`,
-    el("progress", { value: sent, max: total, ariaLabel: `MP du Secret Santa ${year}` }));
+// Demande confirmation ; true si la personne accepte
+function ask({ title, text, yes, no = "Annuler", danger = false, picture = "" }) {
+  $("ask-icon").replaceChildren(picture);
+  $("ask-title").textContent = title;
+  $("ask-text").textContent = text;
+  $("ask-no").textContent = no;
+  $("ask-yes").textContent = yes;
+  $("ask-yes").className = danger ? "btn danger" : "btn primary";
+  $("ask").returnValue = "";
+  $("ask").showModal();
+  return new Promise((resolve) => { $("ask").onclose = () => resolve($("ask").returnValue === "yes"); });
 }
 
-function askToLeave(guild, button) {
-  $("leave-icon").replaceChildren(guildIcon(guild));
-  $("leave-title").textContent = `Quitter ${guild.name} ?`;
-  $("leave-text").textContent = "Uchuu ne pourra revenir que si quelqu'un le réinvite."
+async function askToLeave(guild, button) {
+  const text = "Uchuu ne pourra revenir que si quelqu'un le réinvite."
     + (guild.shameless ? " C'est le serveur Shameless : annonces, votes et clips s'arrêteront." : "");
-  $("leave").returnValue = "";
-  $("leave").onclose = () => {
-    if ($("leave").returnValue !== "leave") return;
-    act(button, `Uchuu a quitté ${guild.name}.`, "DELETE", `/api/guilds/${guild.id}`).then((left) => { if (left) location.hash = "accueil"; });
-  };
-  $("leave").showModal();
+  if (!await ask({ title: `Quitter ${guild.name} ?`, text, yes: "Quitter le serveur", no: "Rester", danger: true, picture: guildIcon(guild) })) return;
+  if (await act(button, `Uchuu a quitté ${guild.name}.`, "DELETE", `/api/guilds/${guild.id}`)) location.hash = "accueil";
 }
 
 function renderHome() {
@@ -168,9 +170,8 @@ function todoList() {
     journal.addEventListener("click", () => { $("search").value = ""; $("problems").checked = true; renderJournal(); });
     rows.push(journal);
   }
-  for (const guild of state.santa.enabled ? state.guilds : []) {
-    const failed = guild.santa ? guild.santa.total - guild.santa.sent : 0;
-    if (failed) rows.push(row(`#serveur/${guild.id}`, "warn", `${failed} MP du Secret Santa à relancer`, guild.name));
+  for (const [kind, { enabled, late }] of Object.entries(state.exchanges)) {
+    for (const { guild, count } of enabled ? late : []) rows.push(row(`#${kind}`, "warn", `${count} MP du ${EXCHANGES[kind]} à relancer`, guild));
   }
   return rows;
 }
@@ -274,27 +275,313 @@ async function renderGuild() {
     $("message-channel").replaceChildren(...details.channels.map((c) => el("option", { value: c.id, textContent: `#${c.name}` })));
     if (details.channels.some((c) => c.id === chosen)) $("message-channel").value = chosen;
   }
-  renderSanta(guild, details.santa);
 }
 
-function renderSanta(guild, santa) {
-  const card = $("guild-santa");
-  card.hidden = !guild.santa;
-  if (!guild.santa) return;
-  const missing = santa.participants.filter((p) => !p.sent);
-  const nodes = [el("h2", {}, icon("gift"), `Secret Santa ${guild.santa.year}`), santaMeter(guild.santa)];
-  if (missing.length) {
-    const retry = el("button", { type: "button", className: "btn", disabled: santa.sending,
-      textContent: santa.sending ? "Envoi en cours…" : `Relancer ${missing.length > 1 ? `les ${missing.length} MP` : "le MP"} en échec` });
-    retry.addEventListener("click", () => act(retry, "Relance lancée.", "POST", `/api/guilds/${guild.id}/santa/retry`));
-    nodes.push(el("p", {}, "Pas encore reçu : ", el("strong", { textContent: missing.map((p) => p.name).join(", ") })), retry);
-  }
-  nodes.push(el("details", {}, el("summary", { textContent: `Voir les ${santa.participants.length} participants` }),
-    el("p", { className: "muted", textContent: santa.participants.map((p) => p.name).join(", ") })));
-  const wasOpen = card.querySelector("details")?.open;
-  card.replaceChildren(...nodes);
-  card.querySelector("details").open = Boolean(wasOpen);
+/* Pages Secret Santa et Secret Aid : le même code, seul le nom change */
+
+const exchangeGuild = {}; // serveur choisi, par échange
+const exchangeKind = () => (location.hash.slice(1) in EXCHANGES ? location.hash.slice(1) : null);
+const plural = (n, word) => `${n} ${word}${n > 1 ? "s" : ""}`;
+const cardTitle = (name, text) => el("h2", {}, icon(name), text);
+const field = (label, props, tag = "input") => el("label", {}, label, el(tag, props));
+const INFOS = [["budget", "Budget"], ["delivery", "Livraison"], ["date", "Date et lieu de l'échange"]];
+const STATUS = { closed: "Clôturé", cancelled: "Annulé" };
+let exchangeTimer;
+
+// Reconstruit seulement si `data` change, et jamais pendant une saisie : elle serait perdue
+function keep(node, data, build, owner = "") {
+  const key = JSON.stringify(data);
+  if (node.dataset.key === key || (node.dataset.dirty && node.dataset.owner === owner)) return;
+  delete node.dataset.dirty;
+  Object.assign(node.dataset, { key, owner });
+  node.replaceChildren(...build());
 }
+
+// Liste à cocher, avec une recherche et tout ou rien
+function checklist(label, items, checked = () => false) {
+  const boxes = items.map((item) => {
+    const box = el("input", { type: "checkbox", value: item.id, checked: checked(item) });
+    return el("label", {}, box, el("span", {}, item.name, item.note ? el("small", { textContent: item.note }) : ""));
+  });
+  const count = el("span", { className: "muted" });
+  const search = el("input", { type: "search", placeholder: "Chercher", ariaLabel: `Chercher : ${label}` });
+  const list = el("div", { className: "checks" }, ...boxes);
+  const input = (row) => row.firstChild;
+  const all = el("button", { type: "button", className: "btn small", textContent: "Tout" });
+  const none = el("button", { type: "button", className: "btn small", textContent: "Aucun" });
+  const node = el("fieldset", {}, el("legend", { textContent: label }),
+    el("div", { className: "checks-head" }, ...(items.length > 8 ? [search] : []), all, none, count), list);
+  node.values = () => boxes.map(input).filter((box) => box.checked).map((box) => box.value);
+  node.set = (ids) => { boxes.forEach((row) => { input(row).checked = ids.includes(input(row).value); }); node.update(); };
+  node.update = () => { count.textContent = `${node.values().length} sur ${items.length}`; };
+  search.addEventListener("input", () => boxes.forEach((row) => { row.hidden = !row.textContent.toLowerCase().includes(search.value.trim().toLowerCase()); }));
+  search.addEventListener("keydown", (event) => { if (event.key === "Enter") event.preventDefault(); });
+  for (const [button, value] of [[all, true], [none, false]]) {
+    button.addEventListener("click", () => {
+      boxes.filter((row) => !row.hidden).forEach((row) => { input(row).checked = value; });
+      list.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+  node.addEventListener("change", node.update);
+  node.update();
+  return node;
+}
+
+function reportLine({ label, at, total, sent, failed, running }) {
+  const when = new Date(at * 1000).toLocaleTimeString("fr-FR", { timeStyle: "short" });
+  const text = running ? `Envoi en cours (${label}) : ${sent + failed.length} sur ${total}…`
+    : `Dernier envoi à ${when} (${label}) : ${sent} sur ${total} l'ont reçu.`;
+  const missed = failed.map((f) => `${f.name} (${f.reason})`).join(", ");
+  return el("p", { className: failed.length ? "result bad" : "result" }, text + (missed ? ` Pas reçu : ${missed}.` : ""));
+}
+
+function exchangeNow(kind, page, draw) {
+  if (!draw) return [cardTitle("gift", "Aucun tirage en cours"), el("p", { className: "muted", textContent: "Prépare le prochain plus bas." })];
+  const waiting = draw.people.filter((p) => p.known && !p.sent);
+  const unknown = draw.people.filter((p) => !p.known).length;
+  const sent = draw.people.filter((p) => p.sent).length;
+  const button = (text, className, run) => {
+    const node = el("button", { type: "button", className: `btn ${className}`, textContent: text, disabled: page.sending });
+    node.addEventListener("click", () => run(node));
+    return node;
+  };
+  const buttons = [
+    button("Clôturer", "", async (node) => {
+      const text = "À faire une fois les cadeaux échangés. Qui a offert à qui devient visible dans l'historique, sans retour possible.";
+      if (await ask({ title: `Clôturer ${draw.name} ?`, text, yes: "Clôturer" })) act(node, "Tirage clôturé.", "POST", `/api/draws/${draw.id}/close`);
+    }),
+    button("Annuler le tirage", "danger", async (node) => {
+      const text = `Les binômes sont effacés. Ceux qui ont déjà reçu un nom (${sent} sur ${draw.people.length}) sont prévenus en MP. Tu pourras ensuite refaire un tirage.`;
+      if (await ask({ title: `Annuler ${draw.name} ?`, text, yes: "Annuler le tirage", no: "Garder", danger: true })) act(node, "Tirage annulé.", "POST", `/api/draws/${draw.id}/cancel`);
+    }),
+  ];
+  if (waiting.length) {
+    buttons.unshift(button(`Relancer ${plural(waiting.length, "MP")}`, "primary", (node) => act(node, "Relance lancée.", "POST", `/api/draws/${draw.id}/retry`)));
+  }
+  return [
+    el("div", { className: "title" }, cardTitle("gift", draw.name), el("span", { className: "badge on", textContent: "En cours" })),
+    el("div", { className: "meter" }, `${sent} sur ${draw.people.length} ont reçu leur tirage`,
+      el("progress", { value: sent, max: draw.people.length, ariaLabel: "Tirages reçus" })),
+    ...(waiting.length ? [el("p", {}, "Pas encore reçu : ", el("strong", { textContent: waiting.map((p) => p.name).join(", ") }))] : []),
+    ...(page.report ? [reportLine(page.report)] : []),
+    el("p", { className: "muted", textContent: unknown
+      ? `${plural(unknown, "binôme")} que le bot ne connaît pas : pose la question en MP, ou saisis-les ici après la clôture.`
+      : "Qui offre à qui est gardé, mais caché jusqu'à la clôture. Même pour toi." }),
+    el("details", {}, el("summary", { textContent: `Voir les ${draw.people.length} participants` }),
+      el("p", { className: "muted", textContent: draw.people.map((p) => p.name).join(", ") })),
+    el("div", { className: "card-foot" }, ...buttons),
+  ];
+}
+
+function infoFields(draw = {}) {
+  return INFOS.map(([name, label]) => field(label, { name, maxLength: 300, value: draw[name] ?? "", autocomplete: "off" }));
+}
+const infosOf = (form) => Object.fromEntries(["name", ...INFOS.map(([name]) => name)].map((name) => [name, form.elements[name].value]));
+
+function exchangeInfos(draw) {
+  $("exchange-infos").onsubmit = async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    if (await act(event.submitter, "Infos enregistrées. Renvoie-les aux participants si elles ont changé.", "PUT", `/api/draws/${draw.id}/infos`, infosOf(form))) delete form.dataset.dirty;
+  };
+  return [cardTitle("chat", "Infos du cadeau"), field("Nom", { name: "name", required: true, maxLength: 60, value: draw.name, autocomplete: "off" }),
+    ...infoFields(draw), el("button", { className: "btn primary", textContent: "Enregistrer" })];
+}
+
+function exchangeMessage(kind, page, draw) {
+  const form = $("exchange-message");
+  const unknown = draw.people.filter((p) => !p.known);
+  const choice = el("select", { name: "template" }, ...[
+    ["libre", "Message personnalisé"], ["rappel", "Rappel, à adapter"], ["infos", "Infos du cadeau"],
+    ...(unknown.length ? [["question", "« À qui as-tu offert ? »"]] : []),
+  ].map(([value, textContent]) => el("option", { value, textContent })));
+  const text = el("textarea", { name: "content", maxLength: 2000, rows: 5, required: true });
+  const textField = el("label", {}, "Message", text);
+  const preview = el("p", { className: "result" });
+  const people = checklist("Pour", draw.people.map((p) => ({ id: p.id, name: p.name })), () => true);
+  const send = el("button", { className: "btn primary" });
+  const audience = () => (choice.value === "infos" ? draw.people.length : choice.value === "question" ? unknown.length : people.values().length);
+  const update = () => {
+    const free = choice.value === "libre" || choice.value === "rappel";
+    textField.hidden = people.hidden = !free;
+    preview.hidden = free;
+    text.required = free;
+    preview.textContent = choice.value === "infos" ? page.infos_preview.replaceAll("**", "") || "Aucune info : remplis-les à gauche."
+      : `Un menu avec les ${draw.people.length} noms. Part seulement à ceux dont le bot ignore le binôme : ${unknown.map((p) => p.name).join(", ")}.`;
+    send.textContent = `Envoyer à ${plural(audience(), "personne")}`;
+    send.disabled = !audience();
+  };
+  choice.addEventListener("change", () => {
+    if (choice.value === "rappel") text.value = `🔔 ${draw.name} : l'échange, c'est ${draw.date || "bientôt"}\nPense à ton cadeau !`;
+    if (choice.value === "libre") text.value = "";
+  });
+  form.onchange = update;
+  update();
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const template = choice.value === "rappel" ? "libre" : choice.value;
+    const shown = template === "libre" ? text.value : preview.textContent;
+    if (!await ask({ title: `Envoyer à ${plural(audience(), "personne")} ?`, text: shown, yes: "Envoyer en MP" })) return;
+    const body = { template, ...(template === "libre" && { content: text.value, user_ids: people.values() }) };
+    if (await act(send, "Envoi lancé.", "POST", `/api/draws/${draw.id}/messages`, body)) {
+      delete form.dataset.dirty;
+      if (template === "libre") { text.value = ""; choice.value = "libre"; }
+    }
+    update();
+  };
+  return [cardTitle("send", "Écrire aux participants"), el("label", {}, "Quoi", choice), textField, preview, people,
+    el("p", { className: "muted", textContent: `En MP, de la part du bot. Participants de ${draw.name}.` }), send];
+}
+
+function exchangeDraw(kind, page, guildId, people) {
+  const form = $("exchange-draw");
+  const chosen = checklist("Participants", people);
+  const avoid = checklist("Ne pas refaire les binômes de", page.avoidable.map((d) => ({ id: d.id, name: d.name,
+    note: d.known < d.total ? `${d.known} binômes connus sur ${d.total}` : "", latest: d.kind === kind })),
+  (item) => item.id === page.avoidable.find((d) => d.kind === kind)?.id);
+  const url = el("input", { type: "url", placeholder: "https://discord.com/channels/…", autocomplete: "off" });
+  const emoji = el("input", { value: page.emoji, maxLength: 100, autocomplete: "off" });
+  const load = el("button", { type: "button", className: "btn", textContent: "Cocher les inscrits" });
+  const found = el("p", { className: "result", role: "status" });
+  load.addEventListener("click", async () => {
+    load.disabled = true;
+    try {
+      const { ids, skipped } = await call("POST", `/api/exchanges/${kind}/${guildId}/signups`, { message_url: url.value, emoji: emoji.value });
+      chosen.set(ids);
+      form.dataset.dirty = "1";
+      found.className = "result good";
+      found.textContent = `${plural(ids.length, "inscrit")} coché${ids.length > 1 ? "s" : ""}.${skipped ? ` ${skipped} ont quitté le serveur.` : ""}`;
+    } catch (error) {
+      found.className = "result bad";
+      found.textContent = error.message;
+    }
+    load.disabled = false;
+  });
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const { submitter } = event;
+    const ids = chosen.values();
+    const text = "Chacun reçoit tout de suite en MP le nom de la personne à qui offrir. Personne ne verra les binômes avant la clôture, toi compris.";
+    if (!await ask({ title: `Tirer au sort entre ${plural(ids.length, "personne")} ?`, text, yes: "Tirer au sort" })) return;
+    const body = { ...infosOf(form), user_ids: ids, avoid: avoid.values() };
+    if (await act(submitter, "Tirage fait, les MP partent.", "POST", `/api/exchanges/${kind}/${guildId}/draws`, body)) delete form.dataset.dirty;
+  };
+  return [cardTitle("plus", "Nouveau tirage"),
+    el("div", { className: "split" },
+      el("div", { className: "fields" },
+        el("div", { className: "signups" }, el("label", {}, "Lien du message d'inscription", url), el("label", {}, "Emoji", emoji), load), found, chosen),
+      el("div", { className: "fields" },
+        field("Nom", { name: "name", required: true, maxLength: 60, value: page.next_name, autocomplete: "off" }),
+        ...infoFields({ budget: "libre, même une chaussette.", delivery: "en main propre ou par la poste." }),
+        ...(page.avoidable.length ? [avoid] : []))),
+    el("button", { className: "btn primary", textContent: "Tirer au sort" })];
+}
+
+function pastDraw(draw) {
+  const date = new Date(draw.created_at * 1000).toLocaleDateString("fr-FR", { dateStyle: "long" });
+  const known = draw.people.filter((p) => p.offers).length;
+  const facts = [draw.manual ? "Saisi à la main" : `Tiré le ${date}`, plural(draw.people.length, "participant")];
+  if (draw.status === "closed") facts.push(known < draw.people.length ? `${draw.people.length - known} binômes à compléter` : "binômes complets");
+  const node = el("details", { className: "past" }, el("summary", {}, el("strong", { textContent: draw.name }),
+    el("span", { className: "muted", textContent: `${STATUS[draw.status]}. ${facts.join(", ")}` })));
+  node.dataset.id = draw.id;
+  if (draw.status === "cancelled") {
+    node.append(el("p", { className: "muted", textContent: draw.people.map((p) => p.name).join(", ") }));
+    return node;
+  }
+  const selects = draw.people.map((person) => {
+    const select = el("select", { ariaLabel: `${person.name} a offert à` });
+    fillSelect(select, draw.people.filter((p) => p.id !== person.id), person.offers, "Inconnu", "Inconnu");
+    select.dataset.giver = person.id;
+    return select;
+  });
+  const save = el("button", { className: "btn primary", textContent: "Enregistrer les binômes" });
+  const form = el("form", { className: "fields" }, el("div", { className: "pairs" },
+    ...draw.people.map((p, i) => el("label", {}, el("span", {}, el("strong", { textContent: p.name }), " a offert à"), selects[i]))), el("div", { className: "card-foot" }, save));
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const pairs = Object.fromEntries(selects.map((s) => [s.dataset.giver, s.value || null]));
+    delete $("exchange-history").dataset.dirty;
+    if (!await act(save, "Binômes enregistrés.", "PUT", `/api/draws/${draw.id}/pairs`, { pairs })) $("exchange-history").dataset.dirty = "1";
+  });
+  if (draw.manual) {
+    const remove = el("button", { type: "button", className: "btn danger", textContent: "Supprimer" });
+    remove.addEventListener("click", async () => {
+      if (await ask({ title: `Supprimer ${draw.name} ?`, text: "Ce tirage saisi à la main et ses binômes seront effacés.", yes: "Supprimer", danger: true })) {
+        delete $("exchange-history").dataset.dirty;
+        act(remove, "Tirage supprimé.", "DELETE", `/api/draws/${draw.id}`);
+      }
+    });
+    save.before(remove);
+  }
+  node.append(form);
+  return node;
+}
+
+function exchangeAdd(kind, guildId, people) {
+  const form = document.querySelector("#exchange-add form");
+  const chosen = checklist("Qui participait ?", people);
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const body = { name: form.elements.name.value, user_ids: chosen.values(), manual: true };
+    if (!await act(event.submitter, "Tirage ajouté. Complète ses binômes dans l'historique.", "POST", `/api/exchanges/${kind}/${guildId}/draws`, body)) return;
+    form.elements.name.value = "";
+    chosen.set([]);
+    delete form.dataset.dirty;
+    $("exchange-add").open = false;
+  };
+  return [field("Nom", { name: "name", required: true, maxLength: 60, placeholder: `${EXCHANGES[kind]} 2025`, autocomplete: "off" }), chosen,
+    el("button", { className: "btn primary", textContent: "Ajouter" })];
+}
+
+const guildMembers = {}; // une seule lecture par serveur : la liste bouge peu
+async function renderExchange() {
+  clearTimeout(exchangeTimer);
+  const kind = exchangeKind();
+  if (!kind || !state) return;
+  $("exchange-title").textContent = EXCHANGES[kind];
+  $("exchange-enabled").checked = state.exchanges[kind].enabled;
+  const usual = state.exchanges[kind].guild ?? state.guilds.find((g) => g.shameless)?.id;
+  const guild = [exchangeGuild[kind], usual].map((id) => state.guilds.find((g) => g.id === id)).find(Boolean) ?? state.guilds[0];
+  if (!guild) return notify("Le bot n'est sur aucun serveur.", true);
+  fillSelect($("exchange-guild"), state.guilds, guild.id, "", "");
+  $("exchange-guild").firstChild.remove();
+  $("exchange-guild-label").hidden = state.guilds.length < 2;
+
+  let page, people;
+  try {
+    [page, people] = await Promise.all([call("GET", `/api/exchanges/${kind}/${guild.id}`),
+      guildMembers[guild.id] ?? call("GET", `/api/guilds/${guild.id}/members`)]);
+  } catch (error) {
+    return notify(error.message, true);
+  }
+  guildMembers[guild.id] = people;
+  if (exchangeKind() !== kind || $("exchange-guild").value !== guild.id) return; // page changée pendant la requête
+
+  const current = page.draws.find((d) => d.id === page.current);
+  const reachable = current ?? page.draws.find((d) => d.status === "closed" && !d.manual);
+  const past = page.draws.filter((d) => d !== current);
+  const here = `${kind}/${guild.id}`;
+  keep($("exchange-now"), [here, page.sending, page.report, current], () => exchangeNow(kind, page, current));
+  $("exchange-infos").hidden = !current;
+  if (current) keep($("exchange-infos"), [current.id, infoKey(current)], () => exchangeInfos(current), `${current.id}`);
+  $("exchange-message").hidden = !reachable;
+  if (reachable) {
+    keep($("exchange-message"), [reachable.id, infoKey(reachable), reachable.people.map((p) => [p.id, p.known])],
+      () => exchangeMessage(kind, page, reachable), `${reachable.id}`);
+  }
+  $("exchange-draw").hidden = Boolean(current);
+  if (!current) keep($("exchange-draw"), [here, page.next_name, page.avoidable], () => exchangeDraw(kind, page, guild.id, people), here);
+  const opened = [...document.querySelectorAll("#exchange-history details[open]")].map((node) => node.dataset.id);
+  keep($("exchange-history"), [here, past], () => (past.length ? past.map((draw) => {
+    const node = pastDraw(draw);
+    node.open = opened.includes(node.dataset.id);
+    return node;
+  }) : [el("p", { className: "empty", textContent: "Les tirages clôturés arriveront ici." })]), here);
+  keep(document.querySelector("#exchange-add form"), [here], () => exchangeAdd(kind, guild.id, people), here);
+  if (page.sending) exchangeTimer = setTimeout(renderExchange, 2000);
+}
+const infoKey = (draw) => ["name", ...INFOS.map(([name]) => name)].map((name) => draw[name]);
 
 /* Page Shameless */
 
@@ -362,7 +649,7 @@ const TEXT_CHANNEL = ["channel_id", "Salon", "text", "Choisir…"];
 const TESTS = [
   ["vote", "Vote", "Un vrai bulletin avec dix faux joueurs. « Clore maintenant », dans Discord, montre le résultat.", "Poster", [TEXT_CHANNEL]],
   ["pronostics", "Pronostics", "Un bulletin. « Voir les bonnes réponses », dans Discord, montre qui a trouvé.", "Poster", [TEXT_CHANNEL]],
-  ["annonce", "Annonce et récap", "L'annonce d'une Série, puis le récap d'une game.", "Poster", [TEXT_CHANNEL]],
+  ["annonce", "Annonce et récap", "L'annonce d'une Série, le récap d'une game, puis la Série gagnée.", "Poster", [TEXT_CHANNEL]],
   ["spectateur", "Lien spectateur", "Le message qui donne le lien de la draft.", "Poster", [TEXT_CHANNEL]],
   ["capitaine", "Lien capitaine", "Le MP reçu par un Capitaine, ou ce qui se passe quand il ne peut pas partir.", "Envoyer",
     [["mode", "Cas", "cases", null], PERSON]],
@@ -414,7 +701,7 @@ async function fillTests(guilds) {
   const guild = guilds.find((g) => g.id === $("test-guild").value);
   const named = (items, prefix = "") => (items ?? []).map((c) => ({ id: c.id, name: prefix + c.name }));
   const lists = { text: named(guild?.text, "#"), people: [] };
-  if (guild) lists.people = await call("GET", `/api/shameless/members/${guild.id}`);
+  if (guild) lists.people = await call("GET", `/api/guilds/${guild.id}/members`);
   if ($("test-guild").value !== (guild?.id ?? "")) return; // serveur changé pendant la requête
   document.querySelectorAll("#tests select").forEach((select) => {
     const items = lists[select.dataset.list];
@@ -458,8 +745,8 @@ async function renderShameless() {
 
 /* Autres pages */
 
-function renderModules() {
-  document.querySelectorAll("[data-toggle]").forEach((input) => { input.checked = state[input.dataset.toggle].enabled; });
+function renderTroll() {
+  $("troll-enabled").checked = state.troll.enabled;
   $("targets").replaceChildren(...state.troll.targets.map((target) => {
     const remove = el("button", { type: "button", className: "btn", textContent: "Retirer", ariaLabel: `Retirer ${target.name}` });
     remove.addEventListener("click", () => act(remove, `${target.name} n'est plus une target.`, "DELETE", `/api/targets/${target.id}`));
@@ -503,12 +790,13 @@ function renderJournal() {
 
 function render() {
   renderHome();
-  renderModules();
+  renderTroll();
   renderCommands();
   renderJournal();
   renderSettings();
   renderGuild();
   renderShameless();
+  renderExchange();
 }
 
 function markCurrent() {
@@ -520,7 +808,9 @@ function markCurrent() {
   // La pastille glisse d'une page à l'autre
   const current = document.querySelector("nav a[aria-current]");
   $("marker").hidden = !current;
-  if (current) $("marker").style.transform = `translateY(${current.offsetTop}px)`;
+  if (!current) return;
+  $("marker").style.transform = `translateY(${current.offsetTop}px)`;
+  current.parentElement.scrollLeft = current.offsetLeft - 100; // la barre défile sur mobile
 }
 
 function route() {
@@ -530,13 +820,17 @@ function route() {
   scrollTo(0, 0);
   renderGuild();
   renderShameless();
+  renderExchange();
   playEntrance();
 }
 
-document.querySelectorAll("[data-toggle]").forEach((input) => input.addEventListener("change", () => {
-  const name = input.dataset.toggle === "troll" ? "Mode troll" : "Secret Santa";
-  act(input, `${name} ${input.checked ? "activé" : "coupé"}.`, "PUT", `/api/${input.dataset.toggle}`, { enabled: input.checked });
-}));
+const toggle = (input, name, path) => act(input, `${name} ${input.checked ? "activé" : "coupé"}.`, "PUT", path, { enabled: input.checked });
+$("troll-enabled").addEventListener("change", ({ target }) => toggle(target, "Mode troll", "/api/troll"));
+$("exchange-enabled").addEventListener("change", ({ target }) => toggle(target, EXCHANGES[exchangeKind()], `/api/exchanges/${exchangeKind()}`));
+$("exchange-guild").addEventListener("change", ({ target }) => {
+  exchangeGuild[exchangeKind()] = target.value;
+  renderExchange();
+});
 $("prefix-form").addEventListener("submit", (event) => {
   event.preventDefault();
   act(event.submitter, "Préfixe enregistré.", "PUT", "/api/prefix", { prefix: $("prefix").value });
@@ -569,6 +863,9 @@ $("shameless-form").addEventListener("submit", async (event) => {
   delete form.dataset.dirty;
   renderShameless();
 });
+for (const node of [...["exchange-infos", "exchange-message", "exchange-draw", "exchange-history"].map($), document.querySelector("#exchange-add form")]) {
+  node.addEventListener("input", () => { node.dataset.dirty = "1"; });
+}
 $("search").addEventListener("input", () => state && renderJournal());
 $("target-form").addEventListener("submit", async (event) => {
   event.preventDefault();

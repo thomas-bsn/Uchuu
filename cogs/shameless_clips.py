@@ -39,8 +39,8 @@ def _failure_message(error: ShamelessApiError) -> str:
     que l'API ne saurait pas dédupliquer.
     """
     if error.is_permanent:
-        return f"Le transfert du clip a été refusé : {error}"
-    return f"Le transfert du clip a échoué après plusieurs tentatives, réessaie plus tard : {error}"
+        return f"🎬 **Shameless a refusé ton clip.** {error.detail or 'Le format ou la taille ne passe pas.'}"
+    return "🎬 **Ton clip n'est pas arrivé sur Shameless.** Le site ne répond pas : reposte la vidéo plus tard."
 
 
 class ShamelessClips(commands.Cog):

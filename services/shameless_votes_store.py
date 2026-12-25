@@ -23,21 +23,37 @@ class GameVoteStore(SqliteStore):
         CREATE TABLE IF NOT EXISTS shameless_vote_windows (
             game_id      TEXT PRIMARY KEY,
             deadline     REAL NOT NULL,
-            players      TEXT NOT NULL,  -- JSON [{playerId, prenom, discordId}]
+            players      TEXT NOT NULL,  -- JSON [{playerId, prenom, discordId, champion}]
             posted_at    REAL,
-            announced_at REAL
+            announced_at REAL,
+            game_number  INTEGER
         )
         """,
     )
 
-    def open_window(self, game_id: str, deadline: float, players: list[dict[str, Any]]) -> bool:
+    def create_schema(self) -> None:
+        super().create_schema()
+        with self._conn() as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(shameless_vote_windows)")}
+            if "game_number" not in columns:  # base créée avant les affiches
+                conn.execute("ALTER TABLE shameless_vote_windows ADD COLUMN game_number INTEGER")
+
+    def open_window(self, game_id: str, deadline: float, players: list[dict[str, Any]], game_number: int | None = None) -> bool:
         """Ouvre la fenêtre de vote d'une Game (idempotent) ; True si elle vient d'être créée."""
         with self._conn() as conn:
             cur = conn.execute(
-                "INSERT OR IGNORE INTO shameless_vote_windows (game_id, deadline, players) VALUES (?, ?, ?)",
-                (game_id, deadline, json.dumps(players, ensure_ascii=False)),
+                "INSERT OR IGNORE INTO shameless_vote_windows (game_id, deadline, players, game_number) VALUES (?, ?, ?, ?)",
+                (game_id, deadline, json.dumps(players, ensure_ascii=False), game_number),
             )
             return cur.rowcount == 1
+
+    def context(self, game_id: str) -> tuple[int | None, list[dict[str, Any]]]:
+        """`(numéro de la Game dans sa Série, Joueurs)`, pour annoncer les résultats."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT game_number, players FROM shameless_vote_windows WHERE game_id = ?", (game_id,)
+            ).fetchone()
+        return (row[0], json.loads(row[1])) if row else (None, [])
 
     def claim_bulletin(self, game_id: str) -> bool:
         """Réserve la publication du bulletin ; False s'il a déjà été publié."""

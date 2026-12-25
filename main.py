@@ -29,7 +29,7 @@ EXTENSIONS = [
     "cogs.shameless_pronostics",
     "cogs.shameless_votes",
     "cogs.shameless_clips",
-    "cogs.secret_santa",
+    "cogs.exchanges",
 ]
 
 
@@ -88,9 +88,9 @@ class MyBot(commands.Bot):
             return
         usage = f"Voir `{ctx.prefix}help {ctx.command.qualified_name}`." if ctx.command else ""
         if isinstance(error, commands.PrivateMessageOnly):
-            text = "❌ Commande à utiliser en MP avec le bot."
+            text = "✉️ Cette commande s'utilise en MP avec moi."
         elif isinstance(error, commands.NoPrivateMessage):
-            text = "❌ Commande utilisable uniquement sur un serveur."
+            text = "🏠 Cette commande s'utilise sur un serveur."
         elif isinstance(error, commands.CheckFailure):
             text = "⛔ Tu n'es pas autorisé à utiliser cette commande."
         elif isinstance(error, commands.MissingRequiredArgument):

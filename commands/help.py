@@ -1,5 +1,7 @@
+import discord
 from discord.ext import commands
 
+COLOR = 0x4F46E5
 MAX_MESSAGE = 1900  # Discord limite un message à 2000 caractères
 
 
@@ -21,16 +23,12 @@ def signature(command) -> str:
 
 
 def detail(command, prefix: str) -> str:
-    lines = [
-        f"Aide pour la commande `{command.qualified_name}` :",
-        f"Description : {command.help}",
-        f"Utilisation : `{prefix}{command.qualified_name} {signature(command)}`",
-    ]
+    lines = [command.help or "", f"`{prefix}{command.qualified_name} {signature(command)}`".replace(" `", "`")]
     if params := command.extras.get("params"):
-        lines.append(f"Paramètres : {params}")
+        lines.append(f"✏️ {params}")
     if permission := command.extras.get("permission"):
-        lines.append(f"Permission : {permission}")
-    lines += [f"Exemple : `{prefix}{example}`" for example in command.extras.get("examples", [])]
+        lines.append(f"🔑 {permission}")
+    lines += [f"💡 `{prefix}{example}`" for example in command.extras.get("examples", [])]
     return "\n".join(lines)
 
 
@@ -42,20 +40,20 @@ class Help(commands.Cog, description="🛠️ Utilitaires"):
     async def help_command(self, ctx, *args):
         prefix = self.bot.command_prefix
         if not args:
-            response = await self.overview(ctx, prefix)
+            title, text = "📖 Ce que tu peux faire", await self.overview(ctx, prefix)
         else:
             # Aide d'une commande (et de ses sous-commandes pour un groupe)
             name = " ".join(args)
             command = self.bot.get_command(name)
             if command is None:
-                await ctx.send(f"La commande `{name}` n'existe pas.")
+                await ctx.send(f"🤔 `{prefix}{name}` n'existe pas. Toutes les commandes : `{prefix}help`.")
                 return
-            blocks = [detail(command, prefix)]
+            title, blocks = f"📖 {prefix}{command.qualified_name}", [detail(command, prefix)]
             if isinstance(command, commands.Group):
                 blocks += [detail(sub, prefix) for sub in command.commands]
-            response = "\n\n".join(blocks)
-        for chunk in split_message(response):
-            await ctx.send(chunk)
+            text = "\n\n".join(blocks)
+        for index, chunk in enumerate(split_message(text)):
+            await ctx.send(embed=discord.Embed(title=None if index else title, description=chunk, colour=COLOR))
 
     async def overview(self, ctx, prefix: str) -> str:
         """Commandes utilisables par l'auteur, rangées par catégorie (= description du cog)."""
@@ -69,9 +67,9 @@ class Help(commands.Cog, description="🛠️ Utilitaires"):
             except commands.CommandError:
                 continue
             title = (command.cog and command.cog.description) or "Autres"
-            categories.setdefault(title, []).append(f"`{prefix}{command.name}` : {command.help}")
+            categories.setdefault(title, []).append(f"`{prefix}{command.name}` {command.help}")
         blocks = [f"**{title}**\n" + "\n".join(lines) for title, lines in sorted(categories.items())]
-        return "\n\n".join([*blocks, f"Détails : `{prefix}help <commande>`"])
+        return "\n\n".join([*blocks, f"-# `{prefix}help <commande>` pour le détail d'une commande"])
 
 
 async def setup(bot):

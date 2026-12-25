@@ -16,12 +16,19 @@ from typing import Any
 
 from discord.ext import commands
 
+from services.affiches import serie_est_gagnee
 from services.shameless_channels import post
 from services.shameless_client import ShamelessApiClient, ShamelessApiError, client_from_settings
 from services.shameless_events import EVENT_GAME_COMPLETED, EVENT_GAME_STARTED, ShamelessEvent, get_dispatcher
-from services.shameless_games_store import POST_GAME_RECAP, POST_SERIES_ANNOUNCE, GameAttendanceStore, GamePostsStore
+from services.shameless_games_store import (
+    POST_GAME_RECAP,
+    POST_SERIES_ANNOUNCE,
+    POST_SERIES_WON,
+    GameAttendanceStore,
+    GamePostsStore,
+)
 from services.shameless_payloads import game_id_of, participant_discord_ids
-from services.shameless_recap import game_recap, series_announcement
+from services.shameless_recap import announcement_message, recap_message, series_won_message
 from shameless_config import ShamelessSettings
 
 logger = logging.getLogger(__name__)
@@ -64,7 +71,7 @@ class ShamelessGames(commands.Cog):
         # annonce au premier game_started vu pour la Série (dédup par series_id), même si
         # celui de la Game 1 a été raté
         key = str(data.get("series_id") or game_id or event.event_id)
-        await self._post_once(POST_SERIES_ANNOUNCE, key, lambda: series_announcement(data, self.settings.web_url))
+        await self._post_once(POST_SERIES_ANNOUNCE, key, lambda: announcement_message(data, self.settings.web_url))
 
     async def on_game_completed(self, event: ShamelessEvent) -> None:
         data = event.data
@@ -77,7 +84,10 @@ class ShamelessGames(commands.Cog):
             await asyncio.to_thread(self.attendance.close_window, str(game_id), participant_discord_ids(data))
 
         key = str(game_id or event.event_id)
-        await self._post_once(POST_GAME_RECAP, key, lambda: game_recap(data, self.settings.web_url))
+        await self._post_once(POST_GAME_RECAP, key, lambda: recap_message(data, self.settings.web_url))
+        if serie_est_gagnee(data):
+            series = str(data.get("series_id") or key)
+            await self._post_once(POST_SERIES_WON, series, lambda: series_won_message(data, self.settings.web_url))
 
         # en dernier : un échec de transmission (500) laisse le récap déjà publié et ne fait
         # rejouer, au retry, que cette transmission (remplace l'ensemble, sans doublon)
@@ -157,14 +167,14 @@ class ShamelessGames(commands.Cog):
             self._api = client_from_settings(self.settings)
         return self._api
 
-    async def _post_once(self, kind: str, key: str, build_embed) -> None:
+    async def _post_once(self, kind: str, key: str, build) -> None:
         if not self.settings.announces_enabled or self.settings.announce_channel_id is None:
             return  # coupé ou sans salon : les présences et leur transmission continuent
         if not await asyncio.to_thread(self.posts.claim, kind, key):
             return
         posted = False
         try:
-            posted = await post(self.bot, self.settings.announce_channel_id, "message d'annonce", embed=build_embed())
+            posted = await post(self.bot, self.settings.announce_channel_id, "message d'annonce", **await build())
         finally:
             if not posted:
                 # erreur, timeout ou salon perdu -> on libère pour qu'un prochain essai publie.

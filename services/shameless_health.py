@@ -16,10 +16,11 @@ PERMISSION_NAMES = {
     "view_channel": "Voir le salon",
     "send_messages": "Envoyer des messages",
     "embed_links": "Intégrer des liens",
+    "attach_files": "Joindre des fichiers",
     "read_message_history": "Voir les anciens messages",
     "connect": "Se connecter",
 }
-POST = ("view_channel", "send_messages", "embed_links")
+POST = ("view_channel", "send_messages", "embed_links", "attach_files")  # les affiches sont des fichiers
 
 
 @dataclass(frozen=True)

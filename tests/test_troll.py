@@ -82,7 +82,7 @@ async def test_listener_only_hits_targets_when_enabled(store, monkeypatch):
 async def real_bot(bot_settings):
     bot = MyBot(bot_settings)
     for extension in EXTENSIONS:
-        if extension.startswith("commands.") or extension == "cogs.secret_santa":
+        if extension.startswith("commands.") or extension == "cogs.exchanges":
             await bot.load_extension(extension)
     yield bot
     await bot.close()
@@ -101,7 +101,7 @@ async def test_sensitive_commands_are_owner_only(real_bot):
 
 @pytest.mark.parametrize("error, expected", [
     (commands.NotOwner(), "pas autorisé"),
-    (commands.NoPrivateMessage(), "uniquement sur un serveur"),
+    (commands.NoPrivateMessage(), "sur un serveur"),
     (commands.BadArgument(), "$$help troll add"),
     (RuntimeError("x"), "voir les logs"),
 ])

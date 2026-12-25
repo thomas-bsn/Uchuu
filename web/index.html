@@ -14,6 +14,9 @@
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 5v9M12 18.500v.01"/></symbol>
     <symbol id="i-gift" viewBox="0 0 24 24"><path d="M4 11h16v9H4zM3 7h18v4H3zM12 7v13M12 7c-2-5-7-4-5 0M12 7c2-5 7-4 5 0"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.500A8.500 8.500 0 1 1 9.500 4a7 7 0 0 0 10.500 10.500zM17 4v4M15 6h4"/></symbol>
+    <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 20c0-8 14-8 14 0M16 4a4 4 0 0 1 0 8M19 14c2 1 3 3 3 6"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
     <symbol id="i-laugh" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 14c1.5 3 6.500 3 8 0zM8 9l2 1M16 9l-2 1"/></symbol>
     <symbol id="i-cup" viewBox="0 0 24 24"><path d="M8 4h8v6a4 4 0 0 1-8 0zM8 6H4c0 4 2 5 4 5M16 6h4c0 4-2 5-4 5M12 14v6M8 20h8"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/></symbol>
@@ -34,8 +37,10 @@
     <nav aria-label="Pages">
       <span id="marker" aria-hidden="true" hidden></span>
       <a href="#accueil"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>Accueil</a>
-      <a href="#modules"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Modules</a>
       <a href="#shameless"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-cup"/></svg>Shameless</a>
+      <a href="#santa"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-gift"/></svg><span><span class="wide">Secret </span>Santa</span></a>
+      <a href="#aid"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-moon"/></svg><span><span class="wide">Secret </span>Aid</span></a>
+      <a href="#troll"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-laugh"/></svg>Troll</a>
       <a href="#commandes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7l5 5-5 5M12 18h7"/></svg>Commandes</a>
       <a href="#journal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>Journal</a>
       <a href="#reglages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg>Réglages</a>
@@ -83,7 +88,6 @@
             <h2><svg aria-hidden="true"><use href="#i-voice"/></svg>En vocal</h2>
             <div id="voice"></div>
           </section>
-          <section class="card" id="guild-santa"></section>
         </div>
         <div class="stack">
           <form id="message-form" class="card">
@@ -97,30 +101,42 @@
       </div>
     </section>
 
-    <section id="page-modules" class="view">
-      <h1>Modules</h1>
+    <section id="page-echange" class="view">
+      <div class="title">
+        <h1 id="exchange-title"></h1>
+        <label class="filter">Activé<input type="checkbox" role="switch" id="exchange-enabled"></label>
+      </div>
+      <label id="exchange-guild-label" class="pick">Serveur<select id="exchange-guild"></select></label>
       <div class="split">
         <div class="stack">
-          <section class="card">
-            <label class="module">
-              <span class="icon santa"><svg aria-hidden="true"><use href="#i-gift"/></svg></span><span><strong>Secret Santa</strong>Tirage au sort, envoi des MP et relances.</span>
-              <input type="checkbox" role="switch" data-toggle="santa">
-            </label>
-          </section>
+          <section id="exchange-now" class="card"></section>
+          <form id="exchange-infos" class="card fields"></form>
         </div>
-        <section class="card">
-          <label class="module">
-            <span class="icon troll"><svg aria-hidden="true"><use href="#i-laugh"/></svg></span><span><strong>Mode troll</strong>Le bot répond n'importe quoi aux targets.</span>
-            <input type="checkbox" role="switch" data-toggle="troll">
-          </label>
-          <ul id="targets" class="rows"></ul>
-          <form id="target-form">
-            <label>ID Discord<input id="target-id" required inputmode="numeric" pattern="\d{15,20}" title="Un ID Discord : 15 à 20 chiffres" autocomplete="off"></label>
-            <label>Surnom<input id="target-name" maxlength="40" placeholder="Pseudo par défaut" autocomplete="off"></label>
-            <button class="btn primary">Ajouter la target</button>
-          </form>
-        </section>
+        <form id="exchange-message" class="card fields"></form>
       </div>
+      <form id="exchange-draw" class="card fields"></form>
+      <section class="card">
+        <h2><svg aria-hidden="true"><use href="#i-clock"/></svg>Historique</h2>
+        <div id="exchange-history"></div>
+        <details id="exchange-add"><summary>Ajouter un ancien tirage</summary><form class="fields"></form></details>
+      </section>
+    </section>
+
+    <section id="page-troll" class="view">
+      <div class="title">
+        <h1>Troll</h1>
+        <label class="filter">Activé<input type="checkbox" role="switch" id="troll-enabled"></label>
+      </div>
+      <section class="card">
+        <h2><svg aria-hidden="true"><use href="#i-people"/></svg>Targets</h2>
+        <p class="muted">Quand le mode troll est activé, le bot leur répond n'importe quoi.</p>
+        <ul id="targets" class="rows"></ul>
+        <form id="target-form">
+          <label>ID Discord<input id="target-id" required inputmode="numeric" pattern="\d{15,20}" title="Un ID Discord : 15 à 20 chiffres" autocomplete="off"></label>
+          <label>Surnom<input id="target-name" maxlength="40" placeholder="Pseudo par défaut" autocomplete="off"></label>
+          <button class="btn primary">Ajouter la target</button>
+        </form>
+      </section>
     </section>
 
     <section id="page-shameless" class="view">
@@ -194,14 +210,14 @@
   </main>
 
   <p id="notice" role="status" hidden></p>
-  <dialog id="leave" aria-labelledby="leave-title">
+  <dialog id="ask" aria-labelledby="ask-title">
     <form method="dialog">
-      <div id="leave-icon"></div>
-      <h2 id="leave-title"></h2>
-      <p id="leave-text" class="muted"></p>
+      <div id="ask-icon"></div>
+      <h2 id="ask-title"></h2>
+      <p id="ask-text" class="muted"></p>
       <div class="card-foot">
-        <button value="cancel" class="btn">Rester</button>
-        <button value="leave" class="btn danger">Quitter le serveur</button>
+        <button id="ask-no" value="" class="btn"></button>
+        <button id="ask-yes" value="yes"></button>
       </div>
     </form>
   </dialog>

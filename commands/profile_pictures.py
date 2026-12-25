@@ -65,7 +65,7 @@ class ProfilePictures(commands.Cog, description="🛠️ Utilitaires"):
     @commands.is_owner()
     async def download_pp(self, ctx):
         members = [m for m in ctx.guild.members if not m.bot and m.avatar]
-        loading = await ctx.send(f"⏳ Récupération des PP de {len(members)} membres en cours...")
+        loading = await ctx.send(f"⏳ Je récupère {len(members)} photos de profil.")
 
         semaphore = asyncio.Semaphore(MAX_CONCURRENT_DOWNLOADS)
 
@@ -84,13 +84,13 @@ class ProfilePictures(commands.Cog, description="🛠️ Utilitaires"):
         files = unique_filenames([r for r in results if r is not None])
 
         if not files:
-            await loading.edit(content="Aucune PP à récupérer.")
+            await loading.edit(content="🤷 Aucune photo de profil à récupérer.")
             return
 
         max_size = ctx.guild.filesize_limit - UPLOAD_MARGIN
         zips = await asyncio.to_thread(build_zips, files, max_size)
 
-        await loading.edit(content=f"✅ {len(files)} PP récupérées.")
+        await loading.edit(content=f"✅ {len(files)} photos de profil récupérées.")
         for index, buffer in enumerate(zips, start=1):
             filename = "pp_membres.zip" if len(zips) == 1 else f"pp_membres_{index}.zip"
             await ctx.send(file=discord.File(buffer, filename))

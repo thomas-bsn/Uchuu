@@ -6,6 +6,7 @@ import math
 import sqlite3
 import time
 from pathlib import Path
+from typing import Literal
 
 import aiohttp
 import discord
@@ -14,6 +15,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from controllers.shameless_controller import require_bot_ready, run_on_bot_loop
+from services.exchanges import KINDS, Draw, ExchangeError, Participant, check_pairs, info_message, read_signups
 from services.shameless_health import read_health
 from services.shameless_liaison import NEW_CODE, LiaisonError, exchange_code
 from services.shameless_tests import TESTS, EssaiError, EssaiForm
@@ -185,15 +187,31 @@ def list_commands(bot) -> list[dict]:
     ]
 
 
+def exchange_cog(bot, kind: str):
+    if kind not in KINDS:
+        raise HTTPException(status_code=404)
+    return bot.get_cog(KINDS[kind].title.replace(" ", ""))
+
+
+async def read_exchanges(bot) -> dict:
+    """Pour l'accueil : ce qui est activé, et les tirages dont des MP ne sont pas arrivés."""
+    result = {}
+    for kind in KINDS:
+        store, late = exchange_cog(bot, kind).store, []
+        for guild in bot.guilds:
+            draw = await asyncio.to_thread(store.latest, kind, guild.id)
+            people = await asyncio.to_thread(store.people, draw.id) if draw and draw.status == "open" else []
+            if failed := sum(p.known and not p.sent for p in people):
+                late.append({"guild": guild.name, "count": failed})
+        last = await asyncio.to_thread(store.latest, kind)
+        result[kind] = {"enabled": await asyncio.to_thread(store.is_enabled, kind), "late": late, "guild": str(last.guild_id) if last else None}
+    return result
+
+
 async def read_state(bot, settings) -> dict:
-    troll, santa = bot.get_cog("Troll"), bot.get_cog("SecretSanta")
+    troll = bot.get_cog("Troll")
     guilds = []
     for guild in sorted(bot.guilds, key=lambda g: g.name.lower()):
-        draw = await asyncio.to_thread(santa.store.latest_draw, guild.id)
-        progress = None
-        if draw:
-            sent, waiting = await asyncio.to_thread(santa.store.progress, guild.id, draw[0])
-            progress = {"year": draw[0], "sent": sent, "total": sent + len(waiting)}
         guilds.append({
             "id": str(guild.id),
             "name": guild.name,
@@ -202,7 +220,6 @@ async def read_state(bot, settings) -> dict:
             "in_voice": sum(len(channel.members) for channel in guild.voice_channels),
             "joined_at": guild.me.joined_at.timestamp() if guild.me and guild.me.joined_at else None,
             "shameless": guild.id == settings.shameless.guild_id,
-            "santa": progress,
         })
     return {
         "bot": {
@@ -220,7 +237,7 @@ async def read_state(bot, settings) -> dict:
             "targets": [{"id": str(user_id), "name": name, "avatar": avatar_url(bot, user_id)}
                         for user_id, name in troll.targets.items()],
         },
-        "santa": {"enabled": await asyncio.to_thread(santa.store.is_enabled)},
+        "exchanges": await read_exchanges(bot),
         "journal": await asyncio.to_thread(bot.store.journal),
         "command_uses": await asyncio.to_thread(bot.store.command_uses),
     }
@@ -244,11 +261,6 @@ async def set_status(request: Request, body: Status):
 @api.put("/troll", status_code=204)
 async def set_troll(request: Request, body: Toggle):
     await on_bot(request, request.app.state.bot.get_cog("Troll").set_enabled(body.enabled))
-
-
-@api.put("/santa", status_code=204)
-async def set_santa(request: Request, body: Toggle):
-    await asyncio.to_thread(request.app.state.bot.get_cog("SecretSanta").store.set_enabled, body.enabled)
 
 
 @api.post("/targets", status_code=204)
@@ -287,24 +299,14 @@ def can_write(guild: discord.Guild, channel) -> bool:
 @api.get("/guilds/{guild_id}")
 async def get_guild(request: Request, guild_id: int):
     guild = find_guild(request, guild_id)
-    santa = request.app.state.bot.get_cog("SecretSanta")
 
     async def read():
-        participants, waiting = [], set()
-        if draw := await asyncio.to_thread(santa.store.latest_draw, guild.id):
-            participants = await asyncio.to_thread(santa.store.participants, guild.id, draw[0])
-            waiting = {giver for giver, _ in (await asyncio.to_thread(santa.store.progress, guild.id, draw[0]))[1]}
         return {
             "channels": [{"id": str(c.id), "name": c.name} for c in guild.text_channels if can_write(guild, c)],
             "voice": [
                 {"name": c.name, "members": [{"name": m.display_name, "avatar": m.display_avatar.with_size(64).url} for m in c.members]}
                 for c in guild.voice_channels if c.members
             ],
-            # Seulement qui a reçu son MP : jamais qui offre à qui
-            "santa": {
-                "sending": santa.is_sending(guild.id),
-                "participants": [{"name": name, "sent": giver not in waiting} for giver, name in participants],
-            },
         }
 
     return await on_bot(request, read())
@@ -327,27 +329,211 @@ async def send_message(request: Request, guild_id: int, body: Message):
     logger.info("message envoyé depuis le site dans #%s (%s)", channel.name, guild.name)
 
 
-@api.post("/guilds/{guild_id}/santa/retry", status_code=202)
-async def retry_santa(request: Request, guild_id: int):
-    guild = find_guild(request, guild_id)
+# =========================
+# ÉCHANGES (Secret Santa, Secret Aid)
+# =========================
+
+LINE = Field(default="", max_length=300)
+
+
+class Signups(BaseModel):
+    message_url: str = Field(max_length=300)
+    emoji: str = Field(min_length=1, max_length=100)
+
+
+class Infos(BaseModel):
+    name: str = Field(min_length=1, max_length=60, pattern=r"\S")
+    budget: str = LINE
+    delivery: str = LINE
+    date: str = LINE
+
+
+class NewDraw(Infos):
+    user_ids: list[int] = Field(max_length=500)
+    avoid: list[int] = Field(default=[], max_length=200)
+    manual: bool = False  # un tirage passé, à compléter à la main : rien n'est tiré ni envoyé
+
+
+class ExchangeMessage(BaseModel):
+    template: Literal["libre", "infos", "question"]
+    content: str = Field(default="", max_length=2000)
+    user_ids: list[int] = Field(default=[], max_length=500)
+
+
+class Pairs(BaseModel):
+    pairs: dict[int, int | None]
+
+
+async def on_exchange(request: Request, coro):
+    try:
+        return await on_bot(request, coro)
+    except ExchangeError as error:
+        raise HTTPException(status_code=409, detail=str(error))
+
+
+def in_background(request: Request, coro) -> None:
+    """Sans attendre : l'envoi peut durer, et l'annuler en route enverrait un MP deux fois."""
+    async def run():
+        try:
+            await coro
+        except Exception:
+            logger.exception("échange : envoi depuis le site interrompu")
+
+    asyncio.run_coroutine_threadsafe(run(), request.app.state.bot.runtime_loop)
+
+
+async def exchange_draw(request: Request, draw_id: int, *, status: str | None = None, sending: bool = False):
+    """Le cog et le tirage. `sending` : l'action envoie des MP, donc l'échange doit être activé et libre."""
     bot = request.app.state.bot
-    santa = bot.get_cog("SecretSanta")
-    if not await asyncio.to_thread(santa.store.is_enabled):
-        raise HTTPException(status_code=409, detail="Le Secret Santa est coupé. Réactive-le dans Modules.")
-    draw = await asyncio.to_thread(santa.store.latest_draw, guild.id)
-    if draw is None:
-        raise HTTPException(status_code=404, detail="Aucun tirage sur ce serveur.")
-    if santa.is_sending(guild.id):
+    draw = await asyncio.to_thread(exchange_cog(bot, "santa").store.draw, draw_id)
+    if draw is None or bot.get_guild(draw.guild_id) is None:
+        raise HTTPException(status_code=404, detail="Ce tirage n'existe plus.")
+    cog = exchange_cog(bot, draw.kind)
+    if status and draw.status != status:
+        raise HTTPException(status_code=409, detail="Ce tirage est déjà clôturé ou annulé." if status == "open" else "Clôture d'abord ce tirage.")
+    if sending:
+        await check_can_send(cog, draw.guild_id)
+    return cog, draw
+
+
+async def check_can_send(cog, guild_id: int) -> None:
+    if not await asyncio.to_thread(cog.store.is_enabled, cog.kind.key):
+        raise HTTPException(status_code=409, detail=f"{cog.kind.title} est désactivé. Active-le en haut de la page.")
+    if cog.is_sending(guild_id):
         raise HTTPException(status_code=409, detail="Un envoi est déjà en cours.")
 
-    async def resend():
-        try:
-            await santa.resend_failed(guild.id, draw[0])
-        except Exception:
-            logger.exception("secret santa : relance depuis le site interrompue")
 
-    # Sans attendre : l'envoi peut durer, et l'annuler en route enverrait un MP deux fois
-    asyncio.run_coroutine_threadsafe(resend(), bot.runtime_loop)
+def show_draw(store, draw: Draw) -> dict:
+    """Ce que la page sait d'un tirage. `offers` (qui offre à qui) seulement s'il est clôturé."""
+    pairs = store.pairs(draw.id) if draw.status == "closed" else None
+    return {
+        "id": draw.id, "kind": draw.kind, "name": draw.name, "status": draw.status, "manual": draw.manual, "created_at": draw.created_at,
+        "budget": draw.budget, "delivery": draw.delivery, "date": draw.date,
+        "people": [{
+            "id": str(p.id), "name": p.name, "sent": p.sent, "informed": p.informed, "known": p.known,
+            **({"offers": str(pairs[p.id]) if p.id in pairs else None} if pairs is not None else {}),
+        } for p in store.people(draw.id)],
+    }
+
+
+@api.get("/exchanges/{kind}/{guild_id}")
+async def get_exchange(request: Request, kind: str, guild_id: int):
+    guild = find_guild(request, guild_id)
+    cog = exchange_cog(request.app.state.bot, kind)
+
+    def read():
+        draws = [show_draw(cog.store, d) for d in cog.store.draws(guild.id)]
+        latest = cog.store.latest(kind, guild.id)
+        return {
+            "enabled": cog.store.is_enabled(kind),
+            "emoji": cog.kind.emoji,
+            "sending": cog.is_sending(guild.id),
+            "report": cog.reports.get(guild.id),
+            "current": latest.id if latest and latest.status == "open" else None,
+            "infos_preview": info_message(cog.kind, latest)["embed"].description if latest else "",
+            "draws": [d for d in draws if d["kind"] == kind],
+            # Un ancien Secret Santa peut servir à éviter des binômes au Secret Aid, et l'inverse
+            "avoidable": [{"id": d["id"], "name": d["name"], "kind": d["kind"], "known": sum(p["known"] for p in d["people"]), "total": len(d["people"])}
+                          for d in draws if d["status"] != "cancelled"],
+        }
+
+    return {**await asyncio.to_thread(read), "next_name": await cog.free_name(guild.id)}
+
+
+@api.put("/exchanges/{kind}", status_code=204)
+async def set_exchange(request: Request, kind: str, body: Toggle):
+    await asyncio.to_thread(exchange_cog(request.app.state.bot, kind).store.set_enabled, kind, body.enabled)
+
+
+@api.post("/exchanges/{kind}/{guild_id}/signups")
+async def get_signups(request: Request, kind: str, guild_id: int, body: Signups):
+    exchange_cog(request.app.state.bot, kind)
+    participants, skipped = await on_exchange(request, read_signups(find_guild(request, guild_id), body.message_url, body.emoji))
+    return {"ids": [str(p.id) for p in participants], "skipped": skipped}
+
+
+@api.post("/exchanges/{kind}/{guild_id}/draws", status_code=202)
+async def create_draw(request: Request, kind: str, guild_id: int, body: NewDraw):
+    guild, cog = find_guild(request, guild_id), exchange_cog(request.app.state.bot, kind)
+    members = {m.id: m for m in guild.members if not m.bot}
+    if any(user_id not in members for user_id in body.user_ids):
+        raise HTTPException(status_code=409, detail="Une personne choisie n'est plus sur le serveur. Recharge la page.")
+    people = [Participant(user_id, members[user_id].display_name) for user_id in dict.fromkeys(body.user_ids)]
+    if len(people) < 2:
+        raise HTTPException(status_code=409, detail="Choisis au moins 2 participants.")
+    infos = {"budget": body.budget.strip(), "delivery": body.delivery.strip(), "date": body.date.strip()}
+    if body.manual:
+        await asyncio.to_thread(lambda: cog.store.create(kind, guild.id, body.name.strip(), people, {}, manual=True, **infos))
+        return
+    await check_can_send(cog, guild.id)
+    here = {d.id for d in await asyncio.to_thread(cog.store.draws, guild.id)}
+    if not here.issuperset(body.avoid):
+        raise HTTPException(status_code=409, detail="Un des tirages à éviter n'existe plus. Recharge la page.")
+    draw = await on_exchange(request, cog.create_draw(guild.id, body.name.strip(), people, body.avoid, **infos))
+    in_background(request, cog.send_gifts(draw))
+
+
+@api.put("/draws/{draw_id}/infos", status_code=204)
+async def set_infos(request: Request, draw_id: int, body: Infos):
+    cog, draw = await exchange_draw(request, draw_id)
+    await asyncio.to_thread(cog.store.set_infos, draw.id, body.name.strip(), body.budget.strip(), body.delivery.strip(), body.date.strip())
+
+
+@api.post("/draws/{draw_id}/messages", status_code=202)
+async def message_participants(request: Request, draw_id: int, body: ExchangeMessage):
+    cog, draw = await exchange_draw(request, draw_id, sending=True)
+    if draw.manual or draw.status == "cancelled":
+        raise HTTPException(status_code=409, detail="Ce tirage n'a pas de participants à contacter.")
+    if body.template == "infos":
+        in_background(request, cog.send_infos(draw, everyone=True))
+    elif body.template == "question":
+        in_background(request, cog.send_question(draw, request.app.state.bot.command_prefix))
+    elif not body.content.strip():
+        raise HTTPException(status_code=409, detail="Le message est vide.")
+    elif not body.user_ids:
+        raise HTTPException(status_code=409, detail="Choisis au moins une personne.")
+    else:
+        in_background(request, cog.send_message(draw, "message", {"content": body.content}, set(body.user_ids)))
+
+
+@api.post("/draws/{draw_id}/retry", status_code=202)
+async def retry_draw(request: Request, draw_id: int):
+    cog, draw = await exchange_draw(request, draw_id, status="open", sending=True)
+    in_background(request, cog.send_gifts(draw))
+
+
+@api.post("/draws/{draw_id}/close", status_code=204)
+async def close_draw(request: Request, draw_id: int):
+    cog, draw = await exchange_draw(request, draw_id, status="open")
+    await on_exchange(request, cog.finish(draw, "closed"))
+
+
+@api.post("/draws/{draw_id}/cancel", status_code=202)
+async def cancel_draw(request: Request, draw_id: int):
+    cog, draw = await exchange_draw(request, draw_id, status="open")
+    await on_exchange(request, cog.finish(draw, "cancelled"))
+    in_background(request, cog.send_cancelled(draw))
+
+
+@api.put("/draws/{draw_id}/pairs", status_code=204)
+async def set_pairs(request: Request, draw_id: int, body: Pairs):
+    cog, draw = await exchange_draw(request, draw_id, status="closed")
+
+    def save():
+        check_pairs(cog.store.people(draw.id), {**cog.store.pairs(draw.id), **body.pairs})
+        cog.store.set_pairs(draw.id, body.pairs)
+
+    try:
+        await asyncio.to_thread(save)
+    except ExchangeError as error:
+        raise HTTPException(status_code=409, detail=str(error))
+
+
+@api.delete("/draws/{draw_id}", status_code=204)
+async def delete_draw(request: Request, draw_id: int):
+    cog, draw = await exchange_draw(request, draw_id)
+    if not await asyncio.to_thread(cog.store.delete_manual, draw.id):
+        raise HTTPException(status_code=409, detail="Seul un tirage ajouté à la main peut être supprimé.")
 
 
 @api.delete("/guilds/{guild_id}", status_code=204)
@@ -425,9 +611,9 @@ async def set_shameless(request: Request, body: ShamelessForm):
     logger.info("Shameless : réglages modifiés depuis le site")
 
 
-@api.get("/shameless/members/{guild_id}")
+@api.get("/guilds/{guild_id}/members")
 async def get_members(request: Request, guild_id: int):
-    """Les personnes à choisir pour un test."""
+    """Les personnes à choisir, pour un test ou un échange."""
     guild = find_guild(request, guild_id)
 
     async def read():

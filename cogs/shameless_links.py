@@ -62,7 +62,7 @@ class ShamelessLinks(commands.Cog):
         key = str(event.data.get("series_id") or event.event_id)
         if await asyncio.to_thread(self.posts.is_posted, POST_SPECTATOR_LINK, key):
             return
-        if await post(self.bot, channel_id, "lien spectateur", spectator_message(url)):
+        if await post(self.bot, channel_id, "lien spectateur", **await spectator_message(url)):
             await asyncio.to_thread(self.posts.claim, POST_SPECTATOR_LINK, key)
 
     # =========================
@@ -81,7 +81,7 @@ class ShamelessLinks(commands.Cog):
         key = f"{series_id}:{team}:{discord_id}"
         if await asyncio.to_thread(self.posts.is_posted, POST_CAPTAIN_LINK, key):
             return None
-        if failure := await send_dm(self.bot, discord_id, captain_message(team, url)):
+        if failure := await send_dm(self.bot, discord_id, await captain_message(team, url)):
             return failure
         # noté après l'envoi : « dm-envoye » n'est jamais annoncé pour un MP qui n'est pas parti
         await asyncio.to_thread(self.posts.claim, POST_CAPTAIN_LINK, key)

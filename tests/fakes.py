@@ -104,7 +104,16 @@ class FakeTextChannel:
 
     async def send(self, content=None, **kwargs):
         self.sent.append({"content": content, **kwargs})
-        return FakeMessage(channel=self, content=content, kwargs=kwargs)
+        return FakeMessage(channel=self, content=content, kwargs=kwargs, id=len(self.sent))
+
+    def get_partial_message(self, message_id: int):
+        """L'édition remplace ce que montre le message, comme dans Discord."""
+        async def edit(**kwargs):
+            if self.sent[message_id - 1] is None:
+                raise discord_error(discord.NotFound, 404)
+            self.sent[message_id - 1].update(kwargs)
+
+        return SimpleNamespace(edit=edit)
 
     def views(self) -> list[Any]:
         """Vues attachées aux messages envoyés (persistantes pour #15)."""
@@ -116,17 +125,17 @@ class FakeUser:
     id: int
     name: str = "member"
     bot: bool = False
-    dms: list[str] = field(default_factory=list)  # MP reçus
+    dms: list[dict[str, Any]] = field(default_factory=list)  # MP reçus : kwargs de chaque send()
     dm_error: Exception | None = None  # levée à l'envoi d'un MP
 
     @property
     def display_name(self) -> str:
         return self.name
 
-    async def send(self, content):
+    async def send(self, content=None, **kwargs):
         if self.dm_error is not None:
             raise self.dm_error
-        self.dms.append(content)
+        self.dms.append({"content": content, **kwargs})
 
 
 @dataclass(eq=False)
@@ -162,6 +171,9 @@ class FakeInteraction:
     response: FakeResponse = field(default_factory=FakeResponse)
     guild: Any = None
     channel: Any = None
+
+    async def edit_original_response(self, **kwargs):
+        self.response.messages.append({"edited": True, **kwargs})
 
     @property
     def replies(self) -> list[dict[str, Any]]:
@@ -314,6 +326,17 @@ class FakeBot:
         if user_id not in self.users:
             raise discord_error(discord.NotFound, 404)
         return self.users[user_id]
+
+
+def said(message: dict[str, Any]) -> str:
+    """Tout ce que montre un message : texte, cadre, texte alternatif des images, boutons et liens."""
+    parts = [message.get("content")]
+    if embed := message.get("embed"):
+        parts += [embed.title, embed.description, embed.url, *(f"{f.name}\n{f.value}" for f in embed.fields)]
+    parts += [file.description for file in (message.get("file"), *message.get("attachments", ())) if file]
+    if view := message.get("view"):
+        parts += [text for item in view.children for text in (getattr(item, "label", None), getattr(item, "url", None))]
+    return "\n".join(filter(None, parts))
 
 
 def discord_error(kind: type[discord.HTTPException], status: int) -> discord.HTTPException:

@@ -17,34 +17,36 @@ from pydantic import BaseModel
 
 from services.shameless_health import FEATURES, missing_permissions, read_health
 from services.shameless_links import DM_CLOSED, NOT_LINKED, OTHER, captain_message, send_dm, spectator_message
-from services.shameless_pronostics import PronosticsView, composition_of, pronostics_embed, result_embed
+from services.shameless_pronostics import PronosticsView, composition_of, confirmation, pronostics_message
+from services.shameless_pronostics import results_message as pronostics_results
 from services.shameless_pronostics_store import TITLES
-from services.shameless_recap import game_recap, series_announcement
+from services.shameless_recap import announcement_message, recap_message, series_won_message
 from services.shameless_voice import pick_voice_candidates
-from services.shameless_vote_view import BulletinDeVote, bulletin_embed, players_of_context, results_embed
+from services.shameless_vote_view import BulletinDeVote, bulletin_message, players_of_context, results_message, vote_confirmation
 
 VIEW_SECONDS = 3600  # un bulletin de test oublié ne reste pas en mémoire
 LINK = "https://example.com/lien-de-test"
 NOTHING_SAVED = "TEST : rien n'est enregistré sur Shameless."
 
 NAMES = ("Ada", "Basile", "Chloé", "Driss", "Emma"), ("Farid", "Gaëlle", "Hugo", "Inès", "Jules")
-PICKS = (("Garen", "TOP"), ("Vi", "JUNGLE"), ("Ahri", "MID"), ("Jinx", "ADC"), ("Lulu", "SUPPORT"))
+PICKS = ("Garen", "Vi", "Ahri", "Jinx", "Lulu"), ("Darius", "LeeSin", "Zed", "Caitlyn", "Thresh")
+ROLES = ("TOP", "JUNGLE", "MID", "ADC", "SUPPORT")
 PLAYERS = [[{"playerId": 5 * t + i, "prenom": name, "discordId": None} for i, name in enumerate(names, 1)]
            for t, names in enumerate(NAMES)]
 GAME = {"gameNumber": 1, "bestOf": 3, "teamA": PLAYERS[0], "teamB": PLAYERS[1]}
 
 
-def _team(names: tuple[str, ...], side: str) -> dict:
-    return {"side": side, "players": [
+def _team(index: int, side: str) -> dict:
+    return {"name": f"Équipe {'AB'[index]}", "side": side, "players": [
         {"name": name, "champion": champion, "role": role, "kills": 8 - i, "deaths": 2 + i, "assists": 5 + i,
-         "cs_per_min": 8.2 - i, "kill_participation": 0.6, "damage": 24000 - 3000 * i, "performance_score": 85 - 8 * i}
-        for i, (name, (champion, role)) in enumerate(zip(names, PICKS))
+         "cs_per_min": 8.2 - i, "kill_participation": 0.6, "damage": 24000 - 3000 * i, "performance_score": 92 - 8 * i - 25 * index}
+        for i, (name, champion, role) in enumerate(zip(NAMES[index], PICKS[index], ROLES))
     ]}
 
 
 SNAPSHOT = {
     "best_of": 3, "game_number": 1, "winner": "A", "series_score": {"A": 1, "B": 0}, "duration_seconds": 1834,
-    "team_a": _team(NAMES[0], "blue"), "team_b": _team(NAMES[1], "red"),
+    "team_a": _team(0, "blue"), "team_b": _team(1, "red"),
 }
 
 
@@ -102,9 +104,15 @@ class _FinishButton(discord.ui.Button):
         self.view.stop()
 
 
-def _marked(embed: discord.Embed) -> discord.Embed:
-    embed.title = f"TEST · {embed.title}"
-    return embed.set_footer(text=NOTHING_SAVED)
+def _marked(message: dict) -> dict:
+    text = message.get("content")
+    return {**message, "content": f"-# {NOTHING_SAVED}" + (f"\n{text}" if text else "")}
+
+
+def _replacing(message: dict) -> dict:
+    """Le même message, pour remplacer un bulletin : son image et ses boutons partent."""
+    file = message.get("file")
+    return {"content": message.get("content"), "embed": message.get("embed"), "attachments": [file] if file else [], "view": None}
 
 
 def _tally(ballots: dict[int, int | None], names: dict[int, str]) -> dict:
@@ -125,16 +133,19 @@ async def _run_vote(bot, settings, form: EssaiForm) -> str:
 
     async def submit(interaction, dofd: int | None) -> None:
         ballots[interaction.user.id] = dofd
-        await interaction.response.send_message(f"✅ Ton bulletin est compté. {NOTHING_SAVED}", ephemeral=True)
+        await interaction.response.send_message(f"{vote_confirmation(players, dofd)}\n{NOTHING_SAVED}", ephemeral=True)
 
     async def close(interaction) -> None:
+        await interaction.response.defer()  # l'affiche peut prendre plus de 3 secondes
         results = {"gameId": 1, "dofd": _tally(ballots, names)}
-        await interaction.response.edit_message(embed=_marked(results_embed(results)), view=None)
+        champions = dict(zip(names, PICKS[0] + PICKS[1]))
+        elected = [{**p, "champion": champions[p["playerId"]]} for p in players]
+        await interaction.edit_original_response(**_replacing(_marked(await results_message(results, elected, 1))))
 
     view = BulletinDeVote(game_id=test_id, players=players, on_submit=submit)
     view.timeout = VIEW_SECONDS
     view.add_item(_FinishButton("Clore maintenant", test_id, close))
-    await channel.send(embed=_marked(bulletin_embed(GAME)), view=view)
+    await channel.send(**_marked(await bulletin_message(GAME, view)))
     return f"Bulletin posté dans #{channel.name}. Vote dans Discord, puis clique sur « Clore maintenant »."
 
 
@@ -156,20 +167,20 @@ async def _run_pronostics(bot, settings, form: EssaiForm) -> str:
     # un faux spectateur a tout juste : les bonnes réponses s'affichent même si personne d'autre n'a trouvé
     guesses = {0: judged("Camille (faux spectateur)", "A", dofd["playerId"])}
 
-    async def submit(interaction, _composition, choice) -> None:
+    async def submit(interaction, composition, choice) -> None:
         user = interaction.user
         guesses[user.id] = judged(user.display_name, choice.equipe_gagnante, choice.dofd_player_id)
-        await interaction.response.send_message(f"Pronostic compté. {NOTHING_SAVED}", ephemeral=True)
+        await interaction.response.send_message(f"{confirmation(composition, choice)}\n{NOTHING_SAVED}", ephemeral=True)
 
     async def finish(interaction) -> None:
-        result = {"pronostics": list(guesses.values())}
-        embeds = [_marked(result_embed(title, result, winner="A")) for title in TITLES]
-        await interaction.response.edit_message(embeds=embeds, view=None)
+        await interaction.response.defer()
+        result = {"gameNumber": 1, "pronostics": list(guesses.values())}
+        await interaction.edit_original_response(**_replacing(_marked(await pronostics_results(list(TITLES), result, winner="A"))))
 
     view = PronosticsView(composition, on_submit=submit, key=test_id)
     view.timeout = VIEW_SECONDS
     view.add_item(_FinishButton("Voir les bonnes réponses", test_id, finish))
-    await channel.send(embed=_marked(pronostics_embed(composition)), view=view)
+    await channel.send(**_marked(await pronostics_message(composition, view)))
     return f"Bulletin posté dans #{channel.name}. Pronostique, puis clique sur « Voir les bonnes réponses »."
 
 
@@ -179,9 +190,10 @@ async def _run_pronostics(bot, settings, form: EssaiForm) -> str:
 
 async def _run_annonce(bot, settings, form: EssaiForm) -> str:
     channel = _channel(_guild(bot, form), form, "announces")
-    await channel.send(embed=_marked(series_announcement(SNAPSHOT)))
-    await channel.send(embed=_marked(game_recap(SNAPSHOT)))
-    return f"Annonce et récap postés dans #{channel.name}."
+    for message in (announcement_message(SNAPSHOT), recap_message(SNAPSHOT),
+                    series_won_message({**SNAPSHOT, "game_number": 3, "series_score": {"A": 2, "B": 1}})):
+        await channel.send(**_marked(await message))
+    return f"Annonce, récap et Série gagnée postés dans #{channel.name}."
 
 
 CAPTAIN_FAILURES = {
@@ -196,14 +208,14 @@ async def _run_capitaine(bot, settings, form: EssaiForm) -> str:
     if form.mode != "envoyer":
         return f"Simulation. {CAPTAIN_FAILURES[form.mode]}"
     member = _member(guild, form)
-    if failure := await send_dm(bot, member.id, f"TEST · {captain_message('A', LINK)}"):
+    if failure := await send_dm(bot, member.id, _marked(await captain_message("A", LINK))):
         raise EssaiError(CAPTAIN_FAILURES[failure])
     return f"MP envoyé à {member.display_name}."
 
 
 async def _run_spectateur(bot, settings, form: EssaiForm) -> str:
     channel = _channel(_guild(bot, form), form, "links")
-    await channel.send(f"TEST · {spectator_message(LINK)}")
+    await channel.send(**_marked(await spectator_message(LINK)))
     return f"Lien posté dans #{channel.name}."
 
 

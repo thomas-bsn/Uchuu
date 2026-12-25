@@ -16,7 +16,7 @@ from services.shameless_events import ShamelessEvent, get_dispatcher
 from tests.conftest import SHAMELESS_BOT_API_KEY
 from tests.fakes import (
     PRONOSTICS, TEAM1, TEAM2, VOTE, FakeGuild, FakeInteraction, FakeUser, clip_attachment, clip_message, discord_error,
-    game_completed, game_du_bot, series_pronostics, sign_webhook, teams_formed,
+    game_completed, game_du_bot, said, series_pronostics, sign_webhook, teams_formed,
 )
 from tests.test_admin import admin, bot, web_settings  # noqa: F401 (fixtures)
 
@@ -52,10 +52,6 @@ def run(admin, name, **body):  # noqa: F811
     return admin.post(f"/admin/api/shameless/tests/{name}", json={"guild_id": str(ZOO), **body})
 
 
-def lines(embed):
-    return "\n".join([embed.title, embed.description or "", *(f"{f.name}\n{f.value}" for f in embed.fields)])
-
-
 async def click(bot, custom_id, *values, user=7, message=1):  # noqa: F811
     """Passe par le vrai aiguillage de discord.py : lui seul retrouve la vue d'un `custom_id`."""
     interaction = FakeInteraction(user=FakeUser(user), message=SimpleNamespace(id=message, interaction_metadata=None))
@@ -63,6 +59,10 @@ async def click(bot, custom_id, *values, user=7, message=1):  # noqa: F811
     kind = SELECT if values else BUTTON
     bot._connection._view_store.dispatch_view(kind, custom_id, interaction)
     await asyncio.sleep(0.05)
+    for _ in range(100):  # une affiche se dessine après l'accusé de réception
+        if interaction.replies or not interaction.response.deferred:
+            break
+        await asyncio.sleep(0.05)
     return interaction
 
 
@@ -77,35 +77,35 @@ async def test_a_vote_test_counts_the_ballots_and_shows_the_result(admin, bot, z
     channel = zoo.get_channel(20)
     assert (await run(admin, "vote", channel_id="20")).status_code == 200
 
-    embed = channel.sent[0]["embed"]
-    assert embed.title.startswith("TEST") and "GROSSE MERDE" in embed.title and "MVP" not in lines(embed)
-    dofd, submit, close = sent_view(bot, channel)
+    text = said(channel.sent[0])
+    assert "TEST" in channel.sent[0]["content"] and "GROSSE MERDE" in text and "MVP" not in text
+    dofd, close = sent_view(bot, channel)
     options = channel.sent[0]["view"].children[0].options
     assert len(options) == 10
 
     for user in (7, 8):
-        await click(bot, dofd, options[0].value, user=user)
-        ballot = await click(bot, submit, user=user)
+        ballot = await click(bot, dofd, options[0].value, user=user)
         assert "TEST" in ballot.content and ballot.replies[0]["ephemeral"]
     closed = await click(bot, close)
 
     result = closed.replies[0]
-    assert result["view"] is None and result["embed"].title.startswith("TEST")
-    assert f"**{options[0].label}**\n{options[0].label} : 2" in lines(result["embed"])
+    assert result["view"] is None and "TEST" in result["content"]
+    assert f"💩 **{options[0].label}** 2" in said(result) and result["attachments"]
 
 
 async def test_a_pronostics_test_shows_the_right_answers(admin, bot, zoo):  # noqa: F811
     channel = zoo.get_channel(20)
     await run(admin, "pronostics", channel_id="20")
-    assert channel.sent[0]["embed"].title.startswith("TEST")
-    winner, _dofd, close = sent_view(bot, channel)
+    assert "TEST" in channel.sent[0]["content"]
+    team_a, team_b, _dofd, close = sent_view(bot, channel)
 
-    assert "TEST" in (await click(bot, winner, "A", user=7)).content
-    await click(bot, winner, "B", user=8)
-    embeds = (await click(bot, close)).replies[0]["embeds"]
+    assert "TEST" in (await click(bot, team_a, user=7)).content
+    await click(bot, team_b, user=8)
+    result = (await click(bot, close)).replies[0]
 
-    assert [e.title.startswith("TEST") for e in embeds] == [True] * 2
-    assert "Team A" in lines(embeds[0]) and "member" in lines(embeds[0])
+    text = said(result)
+    assert "TEST" in result["content"] and result["view"] is None
+    assert "Équipe A" in text and "Jules en GROSSE MERDE" in text and "member" in text
 
 
 def rows(path):
@@ -135,7 +135,7 @@ async def test_test_buttons_never_reach_the_real_votes_even_after_a_restart(
     assert not real_ids & {custom_id for custom_id, _ in ids}
 
     async def click_everything():
-        return [await click(bot, i, *(() if ":submit:" in i or i.endswith(":fin") else "1"), message=m) for i, m in ids]
+        return [await click(bot, i, *("1" if "dofd" in i else ()), message=m) for i, m in ids]
 
     assert any(i.replies for i in await click_everything())
     # redémarrage : discord.py a oublié les vues des tests, il ne reste que les vues persistantes
@@ -147,17 +147,16 @@ async def test_test_buttons_never_reach_the_real_votes_even_after_a_restart(
     assert len(fake_api.calls) == calls
     assert rows(shameless_db_path) == before
     # contrôle : par le même chemin, un vrai bouton atteint bien l'API
-    await click(bot, "vote:submit:1", user=101)
+    await click(bot, "vote:dofd:1", "12", user=101)
     assert fake_api.calls[-1].path == "/bot/games/1/votes"
 
 
 async def test_an_announce_test_posts_the_series_then_the_recap(admin, zoo):  # noqa: F811
     await run(admin, "annonce", channel_id="20")
 
-    series, recap = (m["embed"] for m in zoo.get_channel(20).sent)
-    assert "Série BO3" in series.title and "Victoire" in recap.title
-    assert series.title.startswith("TEST") and recap.title.startswith("TEST")
-    assert series.url is None and recap.url is None
+    series, recap, won = zoo.get_channel(20).sent
+    assert "Équipe A" in said(series) and "Victoire" in said(recap) and "GG Équipe A" in said(won)
+    assert all("TEST" in m["content"] and m["file"] and "view" not in m for m in (series, recap, won))
 
 
 async def test_a_captain_test_sends_a_dm_or_only_tells_what_would_happen(admin, bot, zoo, monkeypatch):  # noqa: F811
@@ -171,7 +170,7 @@ async def test_a_captain_test_sends_a_dm_or_only_tells_what_would_happen(admin, 
     assert user.dms == []
 
     assert (await run(admin, "capitaine", user_id="7", mode="envoyer")).status_code == 200
-    assert len(user.dms) == 1 and user.dms[0].startswith("TEST") and "Capitaine" in user.dms[0]
+    assert len(user.dms) == 1 and "TEST" in said(user.dms[0]) and "Capitaine" in said(user.dms[0])
 
     user.dm_error = discord_error(discord.Forbidden, 403)
     refused = await run(admin, "capitaine", user_id="7", mode="envoyer")
@@ -182,7 +181,7 @@ async def test_a_spectator_test_posts_a_link(admin, zoo):  # noqa: F811
     await run(admin, "spectateur", channel_id="20")
 
     (message,) = zoo.get_channel(20).sent
-    assert message["content"].startswith("TEST") and "draft" in message["content"]
+    assert "TEST" in message["content"] and "draft" in said(message)
 
 
 async def test_the_voice_test_names_the_people_and_moves_nobody(admin, zoo):  # noqa: F811
@@ -272,7 +271,7 @@ async def test_an_unknown_test_or_a_visitor_gets_nothing(admin, zoo):  # noqa: F
     assert (await run(admin, "autre")).status_code == 404
     zoo.add_member(7)
     zoo.add_member(66, bot=True)
-    people = f"/admin/api/shameless/members/{ZOO}"
+    people = f"/admin/api/guilds/{ZOO}/members"
     assert (await admin.get(people)).json() == [{"id": "7", "name": "member-7"}]
     admin.cookies.clear()
     assert (await run(admin, "vocal")).status_code == 401
