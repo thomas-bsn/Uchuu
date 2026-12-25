@@ -12,6 +12,8 @@ logger = logging.getLogger(__name__)
 
 # Du plus bas au plus haut, aux couleurs du site
 COLOURS = {"D": 0x8B8B94, "C": 0xCBD5E1, "B": 0x4C9AFF, "A": 0x3ECF8E, "S": 0xF2C14E, "SS": 0xFF5A4F}
+# Membres affichés à part dans la liste, et rôle que tout le monde peut mentionner
+OPTIONS = {"hoist": True, "mentionable": True}
 REASON = "Cost Shameless"
 
 
@@ -41,7 +43,7 @@ async def _create_missing(guild) -> dict[str, discord.Role]:
         return roles
     for tier in missing:
         roles[tier] = await guild.create_role(
-            name=role_name(tier), colour=discord.Colour(COLOURS[tier]), permissions=discord.Permissions.none(), reason=REASON
+            name=role_name(tier), colour=discord.Colour(COLOURS[tier]), permissions=discord.Permissions.none(), reason=REASON, **OPTIONS
         )
     # Discord crée un rôle tout en bas, et la couleur d'un pseudo vient de son rôle le plus haut :
     # on les monte juste sous le bot, une seule fois, pour respecter un rangement fait à la main ensuite
@@ -76,3 +78,7 @@ async def sync_roles(guild, tiers: dict[int, str]) -> None:
                 await member.remove_roles(*extra, reason=REASON)
         except discord.HTTPException as error:  # parti entre-temps… : les autres membres continuent
             logger.warning("shameless: rôle de cost non mis à jour pour %s (Discord %s)", member.id, error.status)
+    # En dernier : un refus ici n'empêche pas de donner les rôles
+    for role in roles.values():
+        if not (role.hoist and role.mentionable):
+            await role.edit(**OPTIONS, reason=REASON)

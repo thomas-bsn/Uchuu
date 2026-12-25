@@ -282,7 +282,7 @@ Lecture côté bot pour les tests : `ShamelessApiClient.post_clip(...)` (`servic
 
 Cog `cogs.shameless_roles`. Chaque minute, le bot relit le tier de cost de tous les comptes Discord liés et corrige les rôles du serveur `SHAMELESS_GUILD_ID` : `Cost D`, `Cost C`, `Cost B`, `Cost A`, `Cost S`, `Cost SS`.
 
-- **Rôles** : le bot crée ceux qui manquent, sans aucune permission, aux couleurs du site, juste sous son propre rôle. Il les reconnaît à leur nom exact : un rôle renommé est recréé. Couleur, icône et place peuvent être changées à la main, le bot n'y revient pas.
+- **Rôles** : le bot crée ceux qui manquent, sans aucune permission, aux couleurs du site, juste sous son propre rôle. Il les reconnaît à leur nom exact : un rôle renommé est recréé. Leurs membres sont affichés à part et tout le monde peut les mentionner : le bot remet ces deux options si on les coupe. Couleur, icône et place peuvent être changées à la main, le bot n'y revient pas.
 - **Membres** : un compte lié reçoit le rôle de son tier et perd les autres rôles de cost ; un compte délié les perd tous. Aucun autre rôle n'est touché.
 - **Erreurs** : si Shameless ne répond pas ou refuse, aucun rôle ne bouge. S'il manque un droit au bot, la santé le dit et le bot reprend dès que c'est réglé.
 - Fonction coupée : les rôles déjà donnés restent.

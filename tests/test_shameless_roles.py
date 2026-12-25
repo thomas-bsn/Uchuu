@@ -28,6 +28,16 @@ async def test_missing_roles_are_created_once_just_below_the_bot_without_permiss
     assert guild.roles[-3].colour == discord.Colour(0xFF5A4F)
 
 
+async def test_roles_are_shown_apart_and_mentionable_even_when_created_before(cog, guild):
+    old = await guild.create_role(name="Cost C", colour=None, permissions=None, hoist=False, mentionable=False)
+
+    await cog.sync()
+
+    assert all(r.hoist and r.mentionable for r in guild.roles if r.name in NAMES)
+    assert old in guild.roles and len(guild.roles) == 4 + len(NAMES)
+    assert not any(r.hoist or r.mentionable for r in guild.roles if r.name not in NAMES)
+
+
 async def test_a_member_follows_the_cost_from_link_to_unlink_and_keeps_other_roles(cog, guild, fake_api):
     linked, stranger = guild.add_member(1), guild.add_member(2)
     linked.roles.append(guild.roles[1])

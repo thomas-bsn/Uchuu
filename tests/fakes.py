@@ -81,6 +81,11 @@ class FakeRole:
     name: str
     colour: Any = None
     permissions: Any = None
+    hoist: bool = False
+    mentionable: bool = False
+
+    async def edit(self, *, reason=None, **changes):
+        vars(self).update(changes)
 
     def __lt__(self, other) -> bool:
         return (self.position, -self.id) < (other.position, -other.id)
@@ -277,9 +282,9 @@ class FakeGuild:
         in_voice = [m for c in self.voice_channels for m in c.members]
         return in_voice + [m for m in self.extra_members if m not in in_voice]
 
-    async def create_role(self, *, name, colour, permissions, reason=None) -> FakeRole:
+    async def create_role(self, *, name, colour, permissions, hoist, mentionable, reason=None) -> FakeRole:
         """À la place 1, sans décaler les autres : plusieurs rôles peuvent partager une place."""
-        role = FakeRole(1, max(r.id for r in self.roles) + 1, name, colour, permissions)
+        role = FakeRole(1, max(r.id for r in self.roles) + 1, name, colour, permissions, hoist, mentionable)
         self.roles = sorted([*self.roles, role])
         return role
 
