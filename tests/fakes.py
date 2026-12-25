@@ -12,8 +12,10 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
 
+import discord
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -21,6 +23,7 @@ from pydantic import BaseModel
 
 from cogs.shameless_clips import ShamelessClips
 from cogs.shameless_games import ShamelessGames
+from cogs.shameless_links import ShamelessLinks
 from cogs.shameless_pronostics import ShamelessPronostics
 
 
@@ -99,10 +102,17 @@ class FakeUser:
     id: int
     name: str = "member"
     bot: bool = False
+    dms: list[str] = field(default_factory=list)  # MP reçus
+    dm_error: Exception | None = None  # levée à l'envoi d'un MP
 
     @property
     def display_name(self) -> str:
         return self.name
+
+    async def send(self, content):
+        if self.dm_error is not None:
+            raise self.dm_error
+        self.dms.append(content)
 
 
 @dataclass(eq=False)
@@ -239,6 +249,7 @@ class FakeBot:
         self.runtime_loop = runtime_loop
         self.loop = runtime_loop
         self.views: list[Any] = []  # vues persistantes enregistrées (add_view)
+        self.users: dict[int, FakeUser] = {}  # comptes joignables par fetch_user, hors cache
 
     def add_view(self, view, *, message_id: int | None = None):
         self.views.append(view)
@@ -263,6 +274,23 @@ class FakeBot:
         if channel is None:
             raise LookupError(f"unknown channel {channel_id}")
         return channel
+
+    def add_user(self, user_id: int) -> FakeUser:
+        self.users[user_id] = FakeUser(user_id)
+        return self.users[user_id]
+
+    def get_user(self, user_id: int) -> None:
+        return None
+
+    async def fetch_user(self, user_id: int) -> FakeUser:
+        if user_id not in self.users:
+            raise discord_error(discord.NotFound, 404)
+        return self.users[user_id]
+
+
+def discord_error(kind: type[discord.HTTPException], status: int) -> discord.HTTPException:
+    """L'erreur que discord.py lève pour ce statut HTTP."""
+    return kind(SimpleNamespace(status=status, reason="refus"), "refus")
 
 
 # =========================
@@ -347,6 +375,27 @@ async def load_games(bot, settings, api=None):
     la config à la première transmission.
     """
     cog = ShamelessGames(bot, settings, api=api)
+    await cog.cog_load()
+    return cog
+
+
+def captain_link(url="https://shameless.example/draft/capitaine/lien-secret", discord_id="101", team="A", series_id="7"):
+    return make_event("captain_link", {
+        "series_id": series_id,
+        "team": team,
+        "team_name": f"Équipe {team}",
+        "captain": {"name": "A1", "discord_id": discord_id},
+        "url": url,
+    })
+
+
+def spectator_link(url="https://shameless.example/draft/spectateur/lien-secret", series_id="7"):
+    return make_event("spectator_link", {"series_id": series_id, "url": url})
+
+
+async def load_links(bot, settings, api=None):
+    """Cog des liens de draft (#211), chargé comme au boot (enregistre ses handlers)."""
+    cog = ShamelessLinks(bot, settings, api=api)
     await cog.cog_load()
     return cog
 
@@ -522,6 +571,12 @@ def game_pronostics(game_id: int = 1, game_number: int = 1, *, vainqueur_connu: 
     }
 
 
+class EchecDm(BaseModel):
+    """`EchecDmRequest` du contrat OpenAPI (tag Bot)."""
+
+    raison: str
+
+
 class Voter(BaseModel):
     """`VoterRequest` du contrat OpenAPI (tag Bot)."""
 
@@ -675,6 +730,16 @@ class FakeShamelessApi:
             guard(request)
             api.pronostics.setdefault(series_id, {})[payload.pronostiqueurDiscordId] = payload.model_dump()
             return {"seriesId": series_id, **payload.model_dump()}
+
+        @app.post("/bot/series/{series_id}/liens-capitaine/{equipe}/dm-envoye", status_code=204)
+        async def dm_envoye(series_id: int, equipe: str, request: Request):
+            record(request)
+            guard(request)
+
+        @app.post("/bot/series/{series_id}/liens-capitaine/{equipe}/dm-echec", status_code=204)
+        async def dm_echec(series_id: int, equipe: str, request: Request, payload: EchecDm):
+            record(request, payload.model_dump())
+            guard(request)
 
         @app.get("/bot/games/{game_id}/pronostics")
         async def get_game_pronostics(game_id: int, request: Request):

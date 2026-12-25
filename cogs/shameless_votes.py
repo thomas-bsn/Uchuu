@@ -160,7 +160,7 @@ class ShamelessVotes(commands.Cog):
         dofd_player_id: int | None,
     ) -> None:
         own = linked_player_id(players, interaction.user.id)
-        for titre, player_id in (("MVP", mvp_player_id), ("DOFD", dofd_player_id)):
+        for titre, player_id in (("MVP", mvp_player_id), ("GROSSE MERDE", dofd_player_id)):
             if player_id is not None and own is not None and player_id == own:
                 await self._reply(interaction, f"❌ Tu ne peux pas voter pour toi-même ({titre}).")
                 return

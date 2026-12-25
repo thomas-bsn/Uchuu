@@ -151,7 +151,7 @@ async def test_completed_game_posts_one_recap_with_api_stats_and_web_link(guild,
     assert "Feeder" in text and "0/11/4" in text and "12/100" in text
     # pas de vote MVP/DOFD en Phase 1d
     assert sent[0].get("view") is None
-    assert "MVP" not in text and "DOFD" not in text
+    assert "MVP" not in text and "GROSSE MERDE" not in text
 
 
 async def test_every_completed_game_of_a_series_gets_its_own_recap(guild, games, client, post_event):

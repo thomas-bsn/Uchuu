@@ -37,6 +37,10 @@ class ShamelessSettings:
     # Durée du vote : la clôture est annoncée `CompletedAt` + cette durée (10 min)
     vote_duration_seconds: float = 600.0
     web_url: str | None = None
+    # Salon du lien spectateur de la draft. Vide -> celui des annonces.
+    spectator_channel_id: int | None = None
+    # Une fonction coupée ne fait rien et n'échoue pas
+    links_enabled: bool = True
     # #16 : salon des bulletins de pronostics. Vide -> la fonctionnalité est désactivée.
     pronostics_channel_id: int | None = None
     # Intervalle de re-vérification des résultats de pronostics (MVP/DOFD après clôture

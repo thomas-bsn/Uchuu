@@ -159,7 +159,7 @@ async def test_a_completed_game_proposes_the_bulletin_without_reading_any_result
     sent = guild.get_channel(VOTE).sent
     assert len(sent) == 1  # ni annonce ni second bulletin
     text = embed_text(sent[0]["embed"])
-    assert "MVP" in text and "DOFD" in text
+    assert "MVP" in text and "GROSSE MERDE" in text
     for player in VOTE_PLAYERS:
         assert player["prenom"] in text  # les dix Joueurs proposés, aucun décompte
     assert isinstance(view, BulletinDeVote)
