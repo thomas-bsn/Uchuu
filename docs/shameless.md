@@ -183,7 +183,8 @@ Snapshot `game_started` attendu :
 {
   "series_id": "s-1", "game_id": "g-1", "game_number": 1, "best_of": 3,
   "series_url": "https://…/series/s-1",
-  "team_a": { "name": "Les Chauves", "side": "blue", "players": [{ "name": "Zed Main", "discord_id": "101" }] },
+  "team_a": { "name": "Les Chauves", "side": "blue", "players": [{ "name": "Zed Main", "discord_id": "101" }],
+              "picks": ["Zed", "Vi", "Jinx", "Thresh", "Garen"] },
   "team_b": { "name": "Les Barbus", "side": "red", "players": [ … ] },
   "participant_discord_ids": ["101", "…"]
 }
@@ -206,6 +207,7 @@ Snapshot `game_completed` attendu (stats joueur = contrat Shameless #52) :
 ```
 
 - **Annonce de Série** : au premier `game_started` reçu pour un `series_id` (normalement la Game n°1, mais aussi une Game suivante si celui de la Game 1 a été raté), une seule fois par `series_id`, même si l'API republie avec un autre `event_id` ou après redémarrage.
+- **Picks** : `picks` donne les champions draftés par l'équipe, sans dire quel Joueur joue quoi. Sans cinq picks de chaque côté (Game sans draft), l'annonce montre un duel de rivaux tiré par `series_id`.
 - **Affiches** : l'annonce, le récap et la Série gagnée sont des images dessinées par `services/affiches.py` (portraits des champions pris sur Data Dragon, gardés dans le dossier temporaire). Dessin raté ou trop long (10 s) : l'embed d'avant part à la place. Permission « Joindre des fichiers » absente : le texte alternatif de l'image part à la place.
 - **Série gagnée** : après le récap de la dernière Game, une fois par `series_id`. Un BO1 n'a que son récap.
 - **Récap** : une image par `game_id` (vainqueur, deux Teams, score de Série, stats fournies, lien web). Lien = `recap_url`, sinon `SHAMELESS_WEB_URL/games/{game_id}`. Tous les champs sont optionnels : ce qui manque n'est pas affiché. Le vote GROSSE MERDE (#15) est proposé dans `SHAMELESS_VOTE_CHANNEL_ID` (section suivante).

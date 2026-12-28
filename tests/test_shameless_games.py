@@ -99,7 +99,7 @@ async def test_completed_game_posts_one_recap_with_api_stats_and_web_link(guild,
     assert retry.json()["status"] == "duplicate"
     sent = announce_channel(guild).sent
     assert len(sent) == 1
-    assert sent[0]["file"].filename == "recap.png"
+    assert sent[0]["file"].filename == "recap.gif"
     text = said(sent[0])
     assert sent[0]["view"].children[0].url == "https://shameless.example/games/g-1"
     assert "Victoire" in text and "Les Chauves" in text  # vainqueur = Team A
@@ -307,5 +307,5 @@ async def test_the_last_game_of_a_series_also_celebrates_its_winner_once(guild, 
     await post_event(client, game_completed("g-9", 1, series_id="s-9", best_of=1))  # un BO1 n'a que son récap
 
     files = [m["file"].filename for m in announce_channel(guild).sent]
-    assert files == ["recap.png", "recap.png", "serie_gagnee.gif", "recap.png"]
+    assert files == ["recap.gif", "recap.gif", "serie_gagnee.gif", "recap.gif"]
     assert "GG Les Chauves" in said(announce_channel(guild).sent[2])

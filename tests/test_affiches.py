@@ -5,7 +5,7 @@ import pytest
 from PIL import Image
 
 from services import affiches
-from services.affiches import bandeau, cadeau_aid, cadeau_santa, grosse_merde, recap, serie_est_gagnee
+from services.affiches import annonce, bandeau, cadeau_aid, cadeau_santa, grosse_merde, recap, serie_est_gagnee, serie_gagnee
 from services.exchanges import AID, SANTA, gift_message
 
 
@@ -13,7 +13,9 @@ from services.exchanges import AID, SANTA, gift_message
     (cadeau_santa, ("Noé",), True),
     (cadeau_aid, ("꧁ঔৣ Jean-Christophe du 93 le magnifique ঔৣ꧂",), True),
     (grosse_merde, ("Inès", "5 voix sur 8", "Champion Inconnu"), True),
-    (recap, ({"winner": "A", "team_a": {"players": [{"name": None, "kills": "x"}]}, "team_b": {"players": [{}]}},), False),
+    (recap, ({"winner": "A", "team_a": {"players": [{"name": None, "kills": "x"}]}, "team_b": {"players": [{}]}},), True),
+    (annonce, ({"team_a": {"players": [{"name": "Noé"}], "picks": "x"}, "team_b": {"players": [{}], "picks": [None] * 5}},), True),
+    (serie_gagnee, ({"winner": "B", "series_score": {"A": 0, "B": 2}, "team_a": {"players": [{}]}, "team_b": {"players": [{}]}},), True),
     (bandeau, ("vote", "Qui ?", "Game 1"), False),
 ])
 def test_every_poster_survives_odd_data_and_fits_discord(draw, args, animated):
@@ -44,3 +46,18 @@ async def test_a_broken_drawing_returns_nothing_instead_of_raising():
 @pytest.mark.parametrize("best_of, a, b, won", [(3, 2, 0, True), (3, 1, 1, False), (5, 3, 2, True), (5, 2, 0, False), (1, 1, 0, False)])
 def test_when_a_series_is_won(best_of, a, b, won):
     assert bool(serie_est_gagnee({"best_of": best_of, "winner": "A", "series_score": {"A": a, "B": b}})) is won
+
+
+def test_the_announcement_shows_the_ten_drafted_champions_or_two_rivals(monkeypatch):
+    seen = []
+    monkeypatch.setattr(affiches, "_champion", lambda name, kind: seen.append(name) or Image.new("RGB", (1280, 720)))
+    blue, red = ["Zed", "Vi", "Jinx", "Thresh", "Garen"], ["Ahri", "Sion", "Lux", "Ezreal", "Leona"]
+    game = {"series_id": "s-1", "team_a": {"players": [{}], "picks": blue}, "team_b": {"players": [{}], "picks": red}}
+
+    affiches.annonce(game)
+    assert sorted(seen) == sorted(blue + red)
+
+    seen.clear()
+    del game["team_b"]["picks"]
+    affiches.annonce(game)
+    assert tuple(sorted(seen)) in [tuple(sorted(name for name, _ in duel)) for duel in affiches.RIVALS]
