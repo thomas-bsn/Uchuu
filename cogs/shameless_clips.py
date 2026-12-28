@@ -14,6 +14,7 @@ from typing import Any
 
 from discord.ext import commands
 
+from services.affiches import lien
 from services.shameless_channels import GONE
 from services.shameless_client import ShamelessApiClient, ShamelessApiError, client_from_settings
 from services.shameless_clips import ClipRefused, published_at_iso, video_of
@@ -151,10 +152,20 @@ class ShamelessClips(commands.Cog):
             deposited.get("gameId"),
             deposited.get("rattachement"),
         )
+        await self._reply(message, "🎬 **Clip enregistré sur Shameless.**", self._deposited_link(deposited))
 
-    async def _reply(self, message, text: str) -> None:
+    def _deposited_link(self, deposited: dict[str, Any]):
+        """La game du clip, ou la page où la choisir ; pas de bouton sans adresse du site."""
+        if not self.settings.web_url:
+            return None
+        site, game_id = self.settings.web_url.rstrip("/"), deposited.get("gameId")
+        if game_id is not None:
+            return lien("Voir la game", "📊", f"{site}/games/{game_id}")
+        return lien("Choisir sa game", "🔗", f"{site}/clips?vue=soiree")
+
+    async def _reply(self, message, text: str, view=None) -> None:
         try:
-            await message.reply(text)
+            await message.reply(text, **({"view": view} if view else {}))
         except GONE as error:  # les autres vidéos du message doivent partir quand même
             logger.warning("shameless: réponse au clip impossible, salon supprimé ou interdit au bot (Discord %s)", error.status)
 

@@ -256,7 +256,18 @@ async def test_a_video_dropped_in_the_clips_channel_is_deposited_to_the_api(clip
     assert call.payload["publieLe"] == "2026-10-17T20:00:00Z"
     assert call.payload["fichier"]["content"] == CLIP_FILE
     assert attachment.reads == 1
-    assert clips_channel.sent == []  # dépôt confirmé : rien à signaler dans Discord
+    assert "enregistré" in clips_channel.sent[0]["content"]
+
+
+@pytest.mark.parametrize("game_id, label, page", [(42, "Voir la game", "/games/42"), (None, "Choisir sa game", "/clips?vue=soiree")])
+async def test_the_author_is_told_where_the_deposited_clip_went(fake_bot, settings, clips_channel, fake_api, game_id, label, page):
+    fake_api.clip_game_id = game_id
+    clips = await load_clips(fake_bot, replace(settings, web_url="https://site.test/"), api=api_client(fake_api))
+
+    await clips.on_message(clip_message(clips_channel, attachments=[clip_attachment(7001)]))
+
+    button = clips_channel.sent[0]["view"].children[0]
+    assert (button.label, button.url) == (label, f"https://site.test{page}")
 
 
 async def test_every_attachment_of_the_message_is_deposited(clips, clips_channel, fake_api):
@@ -374,7 +385,7 @@ async def test_a_transient_panne_is_replayed_with_the_same_attachment_id_without
     clips, clips_channel, fake_api
 ):
     # premier envoi en panne (503), rejeu du MÊME attachmentId : l'API idempotente n'en
-    # garde qu'un seul (AC #17), le bot n'a rien à signaler à l'auteur
+    # garde qu'un seul (AC #17), l'auteur n'est prévenu qu'une fois
     fake_api.transient_failures = 1
 
     await clips.on_message(clip_message(clips_channel, attachments=[clip_attachment(7001)]))
@@ -382,7 +393,7 @@ async def test_a_transient_panne_is_replayed_with_the_same_attachment_id_without
     assert [call.payload["attachmentId"] for call in deposits(fake_api)] == ["7001", "7001"]
     assert list(fake_api.clips) == ["7001"]  # un seul clip stocké
     assert fake_api.clip_files["7001"] == CLIP_FILE
-    assert clips_channel.sent == []
+    assert ["enregistré" in m["content"] for m in clips_channel.sent] == [True]
 
 
 async def test_an_api_panne_after_the_replays_is_reported_honestly_to_the_author(clips, clips_channel, fake_api):
@@ -477,5 +488,5 @@ async def test_the_smallest_of_both_limits_applies_to_the_deposit_and_to_the_tes
     await clips.on_message(clip_message(clips_channel, attachments=[video]))
 
     assert (message or "serait acceptée") in verdict
-    assert [m["content"] for m in clips_channel.sent] == ([message] if message else [])
+    assert [m["content"] for m in clips_channel.sent] == [message or "🎬 **Clip enregistré sur Shameless.**"]
     assert video.reads == (0 if message else 1)
