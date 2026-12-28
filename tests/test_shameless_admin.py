@@ -151,6 +151,17 @@ async def test_settings_apply_now_and_after_a_restart(admin, bot, guilds, shamel
     }
 
 
+async def test_shameless_switches_a_feature_off_for_good(admin, bot, guilds, shameless_db_path):  # noqa: F811
+    path, key = "/internal/shameless/features/", {"Authorization": f"Bearer {TEST_ENV['SHAMELESS_BOT_API_KEY']}"}
+    assert (await admin.put(path + "announces", json={"enabled": False})).status_code == 401
+    assert (await admin.put(path + "bot_api_key", json={"enabled": False}, headers=key)).status_code == 404
+
+    assert (await admin.put(path + "announces", json={"enabled": False}, headers=key)).status_code == 204
+
+    for settings in (bot.settings.shameless, await restarted_settings(shameless_db_path)):
+        assert (settings.announces_enabled, settings.votes_enabled) == (False, True)
+
+
 @pytest.mark.parametrize("changes, reason", [
     ({"guild_id": "5"}, "serveur"),
     ({"guild_id": None}, "serveur"),

@@ -38,6 +38,10 @@ Une fonction coupée ou sans salon ne fait rien et n'échoue pas : l'event est a
 - `api` vient d'un appel à `GET {api}/bot/sante` (5 s max). Un `404` veut dire que Shameless est trop ancien.
 - `features` : `links`, `announces`, `votes`, `pronostics`, `clips`, `roles` (sans salon). Une fonction coupée est `ok`.
 
+## Couper une fonction depuis Shameless
+
+`PUT /internal/shameless/features/{key}`, même clé, corps `{"enabled": false}`. `204`, ou `404` si la fonction est inconnue. C'est le même interrupteur que sur la page **Shameless** de `/admin`. Une fonction coupée n'écrit plus rien, mais les présences en vocal restent relevées.
+
 ## Tests depuis /admin
 
 Carte **Tests** de la page **Shameless** : choisir un serveur, puis pour chaque test un salon ou une personne. Les réglages ne changent pas et un test marche même si la fonction est coupée. `POST /admin/api/shameless/tests/{nom}`, code dans `services/shameless_tests.py`.

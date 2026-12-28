@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 import asyncio
 import hmac
 import logging
@@ -11,7 +11,7 @@ from services.shameless_events import (
     get_dispatcher,
     verify_signature,
 )
-from services.shameless_health import read_health
+from services.shameless_health import FEATURES, read_health
 from services.shameless_store import DONE, IN_PROGRESS
 from services.shameless_voice import pick_voice_candidates
 
@@ -81,6 +81,20 @@ async def get_health(
     # Lu par le test « Connexion » de /admin
     request.app.state.bot.shameless_last_call = (time.time(), health["webhook_signature_ok"])
     return health
+
+
+class FeatureSwitch(BaseModel):
+    enabled: bool
+
+
+@router.put("/features/{key}", status_code=204, dependencies=[Depends(require_shameless_api), Depends(require_bot_ready)])
+async def switch_feature(request: Request, key: str, body: FeatureSwitch):
+    """L'interrupteur de la page /admin, actionné depuis Admin > Bot de Shameless."""
+    if key not in {"roles", *(feature.key for feature in FEATURES)}:
+        raise HTTPException(status_code=404, detail="unknown feature")
+    bot = request.app.state.bot
+    await run_on_bot_loop(bot, bot.set_shameless({f"{key}_enabled": body.enabled}), 10)
+    logger.info("Shameless : %s %s depuis Shameless", key, "activé" if body.enabled else "coupé")
 
 
 # =========================
