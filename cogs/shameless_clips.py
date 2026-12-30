@@ -72,15 +72,26 @@ class ShamelessClips(commands.Cog):
         if self._test_running(message):
             await self._reply(message, "\n".join([await self._verdict(a) for a in message.attachments]))
             return
-        if not self.settings.clips_enabled or self.settings.clips_channel_id is None:
-            return  # coupé ou sans salon : dépôt des clips désactivé
-        if getattr(message.channel, "id", None) != self.settings.clips_channel_id:
-            return
         author = getattr(message, "author", None)
         if author is None or getattr(author, "bot", False):
             return  # jamais ses propres messages (ni ceux d'un autre bot)
+        if (raison := self._ignored_because(message)) is not None:
+            if message.attachments and getattr(message.channel, "name", None) == "clips":
+                # un réglage perdu coupait les clips sans aucune trace
+                logger.warning("shameless: vidéo de #clips ignorée (message %s) : %s", message.id, raison)
+            return
         for attachment in message.attachments:
             await self._deposit(message, attachment)
+
+    def _ignored_because(self, message) -> str | None:
+        """Pourquoi le message n'est pas déposé ; None s'il l'est."""
+        if not self.settings.clips_enabled:
+            return "la fonction Clips est coupée dans /admin"
+        if self.settings.clips_channel_id is None:
+            return "aucun salon des clips n'est réglé dans /admin"
+        if getattr(message.channel, "id", None) != self.settings.clips_channel_id:
+            return f"le salon des clips réglé dans /admin est un autre salon ({self.settings.clips_channel_id})"
+        return None
 
     def judge_next(self, channel_id: int) -> None:
         """Test de /admin : la prochaine vidéo du salon est jugée, jamais envoyée."""

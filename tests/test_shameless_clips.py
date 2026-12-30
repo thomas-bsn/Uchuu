@@ -293,6 +293,30 @@ async def test_nothing_happens_when_the_clips_channel_is_not_configured(fake_bot
     assert deposits(fake_api) == []
 
 
+@pytest.mark.parametrize(
+    ("reglage", "raison"),
+    [({"clips_channel_id": None}, "aucun salon des clips"), ({"clips_channel_id": 404}, "un autre salon"), ({"clips_enabled": False}, "coupée")],
+)
+async def test_a_video_ignored_in_a_channel_named_clips_leaves_a_warning(
+    fake_bot, settings, clips_channel, fake_api, caplog, reglage, raison
+):
+    # sans trace, un réglage perdu coupait les clips en silence
+    clips = await load_clips(fake_bot, replace(settings, **reglage), api=api_client(fake_api))
+
+    with caplog.at_level("WARNING"):
+        await clips.on_message(clip_message(clips_channel, attachments=[clip_attachment()]))
+
+    assert deposits(fake_api) == []
+    assert raison in caplog.text
+
+
+async def test_a_video_outside_any_clips_channel_leaves_no_warning(clips, clips_channel, guild, caplog):
+    with caplog.at_level("WARNING"):
+        await clips.on_message(clip_message(guild.get_channel(ANNOUNCE), attachments=[clip_attachment()]))
+
+    assert caplog.text == ""
+
+
 async def test_the_bot_does_not_deposit_its_own_messages(clips, clips_channel, fake_api):
     author = FakeMember(id=1, bot=True, name="Shameless")
 
