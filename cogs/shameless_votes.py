@@ -199,6 +199,9 @@ class ShamelessVotes(commands.Cog):
                 int(game_id),
                 str(interaction.user.id),
                 dofd_player_id=dofd_player_id,
+                # Nom et photo Discord : le site nomme et montre les Spectateurs (bulletins vus des admins).
+                nom=getattr(interaction.user, "display_name", None) or getattr(interaction.user, "name", None),
+                avatar_url=avatar.with_size(64).url if (avatar := getattr(interaction.user, "display_avatar", None)) else None,
             )
         except ShamelessApiError as error:
             if error.is_permanent:

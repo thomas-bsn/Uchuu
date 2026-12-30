@@ -85,12 +85,17 @@ async def test_the_game_context_is_read_from_the_bot_route(fake_api, game):
 async def test_a_bulletin_is_sent_without_the_retired_title(fake_api, game):
     client = api_client(fake_api)
 
-    await client.put_votes(1, "101", dofd_player_id=13)
+    await client.put_votes(1, "101", dofd_player_id=13, nom="Kiki", avatar_url="https://cdn.discordapp.com/avatars/101/k.png")
     await client.aclose()
 
     call = fake_api.calls[0]
     assert (call.method, call.path) == ("PUT", "/bot/games/1/votes")
-    assert call.payload == {"votantDiscordId": "101", "dofdPlayerId": 13}
+    assert call.payload == {
+        "votantDiscordId": "101",
+        "dofdPlayerId": 13,
+        "votantNom": "Kiki",
+        "votantAvatarUrl": "https://cdn.discordapp.com/avatars/101/k.png",
+    }
     assert call.authorization == f"Bearer {fake_api.api_key}"
 
 
@@ -228,7 +233,7 @@ async def test_a_linked_player_votes(
     assert "**A3**" in voter.response.messages[-1]["content"]
     put = next(c for c in fake_api.calls if c.path == "/bot/games/1/votes")
     assert put.method == "PUT"
-    assert put.payload == {"votantDiscordId": "101", "dofdPlayerId": 13}
+    assert put.payload == {"votantDiscordId": "101", "dofdPlayerId": 13, "votantNom": "member", "votantAvatarUrl": None}
 
 
 async def test_a_spectator_reported_by_ticket_14_can_vote(

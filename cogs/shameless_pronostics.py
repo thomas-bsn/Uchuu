@@ -206,6 +206,7 @@ class ShamelessPronostics(commands.Cog):
                 game_number=composition.game_number,
                 equipe_gagnante=choice.equipe_gagnante,
                 dofd_player_id=choice.dofd_player_id,
+                avatar_url=self._avatar_url(interaction),
             )
         except ShamelessApiError as error:
             if error.is_permanent:
@@ -225,6 +226,12 @@ class ShamelessPronostics(commands.Cog):
     def _display_name(interaction) -> str | None:
         user = interaction.user
         return getattr(user, "display_name", None) or getattr(user, "name", None)
+
+    @staticmethod
+    def _avatar_url(interaction) -> str | None:
+        """La photo Discord du membre, affichée sur le site à côté de son pronostic."""
+        avatar = getattr(interaction.user, "display_avatar", None)
+        return avatar.with_size(64).url if avatar else None
 
     # =========================
     # ANNONCE DES RÉSULTATS

@@ -78,6 +78,7 @@ async def test_a_pronostic_is_sent_with_every_contract_field(fake_api):
         game_number=1,
         equipe_gagnante="A",
         dofd_player_id=21,
+        avatar_url="https://cdn.discordapp.com/avatars/500/a.png?size=64",
     )
     await client.aclose()
 
@@ -89,6 +90,7 @@ async def test_a_pronostic_is_sent_with_every_contract_field(fake_api):
         "gameNumber": 1,
         "equipeGagnante": "A",
         "dofdPlayerId": 21,
+        "pronostiqueurAvatarUrl": "https://cdn.discordapp.com/avatars/500/a.png?size=64",
     }
 
 
@@ -104,6 +106,7 @@ async def test_a_partial_pronostic_sends_explicit_nulls(fake_api):
         "gameNumber": 1,
         "equipeGagnante": "B",
         "dofdPlayerId": None,
+        "pronostiqueurAvatarUrl": None,
     }
 
 
@@ -249,6 +252,7 @@ async def test_a_spectator_builds_a_pronostic_that_is_transmitted_to_the_api(
         "gameNumber": 1,
         "equipeGagnante": "A",
         "dofdPlayerId": 21,
+        "pronostiqueurAvatarUrl": None,
     }
     assert interaction.replies[-1]["ephemeral"] is True
     assert "Équipe A" in interaction.content and "B1" in interaction.content
@@ -268,6 +272,7 @@ async def test_the_player_menu_updates_the_dofd(
         "gameNumber": 1,
         "equipeGagnante": None,
         "dofdPlayerId": 21,
+        "pronostiqueurAvatarUrl": None,
     }
 
 

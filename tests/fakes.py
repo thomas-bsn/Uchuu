@@ -620,6 +620,7 @@ class PronostiquerRequest(BaseModel):
     gameNumber: int
     equipeGagnante: str | None
     dofdPlayerId: int | None
+    pronostiqueurAvatarUrl: str | None
 
 
 def bot_player(player_id: int, prenom: str, discord_id: str | None = None) -> dict[str, Any]:
@@ -687,6 +688,8 @@ class Voter(BaseModel):
 
     votantDiscordId: str
     dofdPlayerId: int | None = None
+    votantNom: str | None = None
+    votantAvatarUrl: str | None = None
 
 
 @dataclass

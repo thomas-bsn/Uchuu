@@ -101,6 +101,7 @@ class ShamelessApiClient:
         game_number: int,
         equipe_gagnante: str | None = None,
         dofd_player_id: int | None = None,
+        avatar_url: str | None = None,
     ) -> dict[str, Any]:
         """`PUT /bot/series/{id}/pronostics` : remplace le pronostic du Spectateur (les
         deux choix à `null` le retirent). Tous les champs du contrat sont envoyés."""
@@ -113,6 +114,7 @@ class ShamelessApiClient:
                 "gameNumber": game_number,
                 "equipeGagnante": equipe_gagnante,
                 "dofdPlayerId": dofd_player_id,
+                "pronostiqueurAvatarUrl": avatar_url,
             },
         )
         return response.json()
@@ -123,6 +125,8 @@ class ShamelessApiClient:
         votant_discord_id: str,
         *,
         dofd_player_id: int | None,
+        nom: str | None = None,
+        avatar_url: str | None = None,
     ) -> dict[str, Any]:
         """`PUT /bot/games/{id}/votes` : dépose (ou remplace) le bulletin d'un votant.
 
@@ -134,6 +138,8 @@ class ShamelessApiClient:
             json={
                 "votantDiscordId": votant_discord_id,
                 "dofdPlayerId": dofd_player_id,
+                "votantNom": nom,
+                "votantAvatarUrl": avatar_url,
             },
         )
         return response.json()
