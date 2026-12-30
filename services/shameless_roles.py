@@ -59,6 +59,22 @@ async def _create_missing(guild) -> dict[str, discord.Role]:
     return roles
 
 
+async def _put_in_order(guild, roles: dict[str, discord.Role]) -> None:
+    """Les rôles de cost de D (en bas) à SS (en haut), aux places qu'ils occupent déjà : un bloc rangé à la main reste où il est.
+
+    Discord crée chaque rôle tout en bas : sans ce rangement, le dernier créé (SS) finissait le plus bas."""
+    wanted = [roles[tier] for tier in COLOURS if tier in roles]
+    if sorted(wanted) == wanted:
+        return
+    # La liste entière, sans trou : Discord peut donner la même place à plusieurs rôles
+    order, ours = list(guild.roles), iter(wanted)
+    order = [next(ours) if role in wanted else role for role in order]
+    try:
+        await guild.edit_role_positions({role: position for position, role in enumerate(order)}, reason=REASON)
+    except discord.HTTPException as error:  # mal rangés, les rôles marchent quand même
+        logger.warning("shameless: rôles de cost pas remis dans l'ordre : %s", error)
+
+
 async def sync_roles(guild, tiers: dict[int, str]) -> None:
     """Donne à chaque membre le rôle de son tier et retire les autres rôles de cost.
 
@@ -66,6 +82,7 @@ async def sync_roles(guild, tiers: dict[int, str]) -> None:
     if roles_problem(guild):
         return  # affiché dans la santé ; repris dès que c'est réglé
     roles = await _create_missing(guild)
+    await _put_in_order(guild, roles)
     ours = {role.id for role in roles.values()}
     for member in guild.members:
         wanted = roles.get(tiers.get(member.id))

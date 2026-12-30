@@ -28,6 +28,17 @@ async def test_missing_roles_are_created_once_just_below_the_bot_without_permiss
     assert guild.roles[-3].colour == discord.Colour(0xFF5A4F)
 
 
+async def test_roles_created_in_disorder_are_put_back_from_d_up_to_ss_where_they_stand(cog, guild):
+    # créés à la main ou mal placés : Discord met chaque nouveau rôle en bas, le dernier (SS) finit le plus bas
+    for name in NAMES:
+        await guild.create_role(name=name, colour=None, permissions=None, hoist=True, mentionable=True)
+    assert [r.name for r in guild.roles if r.name in NAMES] == NAMES[::-1]
+
+    await cog.sync()
+
+    assert [r.name for r in guild.roles] == ["@everyone", *NAMES, "Potes", "Uchuu", "Admin"]
+
+
 async def test_roles_are_shown_apart_and_mentionable_even_when_created_before(cog, guild):
     old = await guild.create_role(name="Cost C", colour=None, permissions=None, hoist=False, mentionable=False)
 
