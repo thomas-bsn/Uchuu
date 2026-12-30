@@ -35,8 +35,8 @@ async def test_a_promotion_and_a_demotion_are_announced_without_pinging_anyone(r
     await post_event(client, change(player_name="@everyone", old_tier="A", new_tier="B", old_cost=3.7, new_cost=3.4))
 
     up, down = channel.sent
-    assert up["content"] == "**Wakes** monte en **A** ! Son cost passe de 3,4 à 3,6."
-    assert down["content"] == "**@everyone** descend en **B**. Son cost passe de 3,7 à 3,4."
+    assert up["content"] == "**Wakes** monte en **A** ! Son cost passe de 3,40 à 3,60."
+    assert down["content"] == "**@everyone** descend en **B**. Son cost passe de 3,70 à 3,40."
     assert all(m["file"].filename == "changement_de_cost.gif" for m in (up, down))
     assert down["allowed_mentions"].everyone is False
 

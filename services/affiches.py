@@ -663,8 +663,8 @@ def changement_de_cost(name: str, old_tier: str, new_tier: str, old_cost: float,
 
 
 def points(cost: float) -> str:
-    """Un cost à une décimale, à la française : « 3,6 »."""
-    return f"{cost:.1f}".replace(".", ",")
+    """Un cost au centième, comme sur Shameless, à la française : « 3,60 »."""
+    return f"{cost:.2f}".replace(".", ",")
 
 
 # =========================
