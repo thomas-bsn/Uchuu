@@ -26,6 +26,7 @@ class Guild:
     icon = None
     member_count = 12
     me = None
+    premium_tier, filesize_limit = 0, 25 * 1024 * 1024
     voice_channels = text_channels = ()
 
     def __init__(self, guild_id, name):
@@ -201,13 +202,13 @@ async def test_status_is_saved_before_the_bot_is_ready(admin, bot):
 class Channel:
     def __init__(self, channel_id, name, writable=True, members=()):
         self.id, self.name, self.members, self.sent = channel_id, name, list(members), []
-        self.permissions = SimpleNamespace(view_channel=True, send_messages=writable)
+        self.permissions = SimpleNamespace(view_channel=True, send_messages=writable, attach_files=True)
 
     def permissions_for(self, _me):
         return self.permissions
 
-    async def send(self, content, allowed_mentions):
-        self.sent.append((content, allowed_mentions))
+    async def send(self, content, files, allowed_mentions):
+        self.sent.append((content, allowed_mentions, [(f.filename, f.fp.read()) for f in files]))
 
 
 async def test_guild_page_and_message(admin, bot):
@@ -223,12 +224,50 @@ async def test_guild_page_and_message(admin, bot):
     assert [c["name"] for c in page["channels"]] == ["général"]
     assert page["voice"] == [{"name": "vocal", "members": [{"name": "Alice", "avatar": "u"}]}]
 
-    assert (await admin.post(f"{url}/messages", json={"channel_id": "1", "content": "salut @everyone"})).status_code == 204
-    ((content, mentions),) = general.sent
+    assert (await admin.post(f"{url}/messages", data={"channel_id": "1", "content": "salut @everyone"})).status_code == 204
+    ((content, mentions, _),) = general.sent
     assert content == "salut @everyone" and mentions.everyone is False and mentions.roles is False
     for channel_id, text in (("2", "non"), ("9", "non"), ("1", "  ")):
-        assert (await admin.post(f"{url}/messages", json={"channel_id": channel_id, "content": text})).status_code == 400
+        assert (await admin.post(f"{url}/messages", data={"channel_id": channel_id, "content": text})).status_code == 400
     assert not locked.sent
+
+
+async def test_files_are_sent_with_or_without_text(admin, bot):
+    guild, general = bot.guilds[0], Channel(1, "général")
+    guild.text_channels = [general]
+    url = f"/admin/api/guilds/{guild.id}"
+    assert (await admin.get(url)).json()["file_limit"] == 10 * 1024 * 1024
+
+    def send(*files, **data):
+        return admin.post(f"{url}/messages", data={"channel_id": "1", **data}, files=[("files", f) for f in files])
+
+    gif, video = ("a.gif", b"gif", "image/gif"), ("b.mov", b"mov", "video/quicktime")
+    assert (await send(gif, video)).status_code == 204
+    assert general.sent[0][2] == [("a.gif", b"gif"), ("b.mov", b"mov")]
+
+    assert (await send(("page.html", b"x", "text/html"), content="non")).status_code == 400
+    assert (await send(*[gif] * 11)).status_code == 400
+    heavy = await send(("lourd.gif", b"x" * (10 * 1024 * 1024 + 1), "image/gif"))
+    assert heavy.status_code == 413 and "lourd.gif" in heavy.json()["detail"]
+    general.permissions.attach_files = False
+    assert (await send(gif)).status_code == 400
+    assert len(general.sent) == 1
+
+    guild.premium_tier, guild.filesize_limit = 2, 50 * 1024 * 1024
+    assert (await admin.get(url)).json()["file_limit"] == 50 * 1024 * 1024
+
+
+async def test_files_are_refused_before_being_read(admin, bot, web_settings):
+    """Sans session, ou trop lourd : le corps n'est jamais lu."""
+    async def body():
+        raise AssertionError("corps lu")
+        yield b""
+
+    url = f"/admin/api/guilds/{bot.guilds[0].id}/messages"
+    headers = {"Content-Type": "multipart/form-data; boundary=x", "Content-Length": str(2**30)}
+    assert (await admin.post(url, content=body(), headers=headers)).status_code == 413
+    async with make_client(bot, web_settings, headers={"X-Uchuu": "1"}) as stranger:
+        assert (await stranger.post(url, content=body(), headers=headers)).status_code == 401
 
 
 # =========================

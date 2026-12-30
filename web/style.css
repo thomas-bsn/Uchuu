@@ -175,6 +175,8 @@ th:last-child, td:last-child { text-align: right; font-variant-numeric: tabular-
 :is(#message-form, .fields) :is(select, textarea, input:not([type=checkbox])) { display: block; margin-top: 6px; font-weight: 400; }
 :is(#message-form, .fields) .btn { justify-self: end; }
 textarea { padding: 10px 12px; resize: vertical; }
+input[type=file] { padding: 8px 12px; }
+input[type=file]::file-selector-button { margin-right: 12px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; cursor: pointer; }
 #voice { margin-top: 10px; }
 .channel + .channel { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
 .channel h3 { color: var(--muted); font-size: 14px; }

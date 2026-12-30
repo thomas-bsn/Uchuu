@@ -93,7 +93,9 @@
           <form id="message-form" class="card">
             <h2><svg aria-hidden="true"><use href="#i-send"/></svg>Envoyer un message</h2>
             <label>Salon<select id="message-channel" required></select></label>
-            <label>Message<textarea id="message-content" required maxlength="2000" rows="4"></textarea></label>
+            <label>Message<textarea id="message-content" maxlength="2000" rows="4"></textarea></label>
+            <label>Photos, gifs et vidéos<input type="file" id="message-files" accept="image/*,video/*" multiple></label>
+            <p id="message-limit" class="muted"></p>
             <p class="muted">Écrit par le bot. @everyone et les rôles ne notifient personne.</p>
             <button class="btn primary">Envoyer</button>
           </form>

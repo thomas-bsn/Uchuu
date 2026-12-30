@@ -2,6 +2,8 @@ const $ = (id) => document.getElementById(id);
 const REFRESH_MS = 15000;
 const VIEWS = ["accueil", "shameless", "santa", "aid", "troll", "commandes", "journal", "reglages", "serveur"];
 const DAYS = 14;
+const MB = 1024 * 1024;
+const MAX_FILES = 10;
 const LEVELS = { INFO: "", WARNING: "Alerte", ERROR: "Erreur", CRITICAL: "Erreur" };
 const EXCHANGES = { santa: "Secret Santa", aid: "Secret Aid" };
 const GROUPS = { ...EXCHANGES, troll: "Troll" };
@@ -45,13 +47,16 @@ function notify(message, bad = false) {
 async function call(method, path, body) {
   const response = await fetch(`/admin${path}`, {
     method,
-    headers: { "X-Uchuu": "1", ...(body && { "Content-Type": "application/json" }) },
-    body: body && JSON.stringify(body),
+    // Un formulaire avec des fichiers : le navigateur pose lui-même son Content-Type
+    headers: { "X-Uchuu": "1", ...(body && !(body instanceof FormData) && { "Content-Type": "application/json" }) },
+    body: body instanceof FormData ? body : body && JSON.stringify(body),
   }).catch(() => { throw new Error("Le bot ne répond pas. Vérifie qu'il tourne."); });
   if (response.ok) return response.status === 204 ? null : response.json();
   if (response.status === 401) location.reload();
   if (response.status === 503) throw new Error("Le bot démarre, réessaie dans un instant.");
   const { detail } = await response.json().catch(() => ({}));
+  // Refus du proxy devant le bot, sans explication
+  if (response.status === 413 && !detail) throw new Error("Fichiers trop lourds pour le serveur du site.");
   throw new Error(typeof detail === "string" ? detail : `Demande refusée (${response.status}).`);
 }
 
@@ -264,6 +269,9 @@ async function renderGuild() {
     el("h3", { textContent: channel.name }),
     el("ul", {}, ...channel.members.map((m) => el("li", {}, el("img", { src: m.avatar, alt: "" }), m.name))))));
   if (!details.voice.length) $("voice").append(el("p", { className: "empty", textContent: "Personne en vocal en ce moment." }));
+
+  $("message-limit").textContent = `${MAX_FILES} fichiers au plus, ${details.file_limit / MB} Mo chacun.`;
+  $("message-files").dataset.limit = details.file_limit;
 
   // Ne touche à la liste que si elle change : le choix en cours serait perdu
   const key = JSON.stringify([guild.id, details.channels]);
@@ -988,8 +996,22 @@ $("status-form").addEventListener("submit", (event) => {
 });
 $("message-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const body = { channel_id: $("message-channel").value, content: $("message-content").value };
-  if (await act(event.submitter, "Message envoyé.", "POST", `/api/guilds/${event.target.dataset.guild}/messages`, body)) $("message-content").value = "";
+  const content = $("message-content");
+  const input = $("message-files");
+  const files = [...input.files];
+  if (!content.value.trim() && !files.length) return notify("Écris un message ou choisis un fichier.", true);
+  if (files.length > MAX_FILES) return notify(`${MAX_FILES} fichiers au plus par message.`, true);
+  const heavy = files.find((file) => file.size > Number(input.dataset.limit));
+  if (heavy) return notify(`${heavy.name} est trop lourd : ${Number(input.dataset.limit) / MB} Mo maximum.`, true);
+
+  const body = new FormData();
+  body.append("channel_id", $("message-channel").value);
+  body.append("content", content.value);
+  for (const file of files) body.append("files", file);
+  const button = event.submitter;
+  button.textContent = files.length ? "Envoi…" : "Envoyer";
+  if (await act(button, "Message envoyé.", "POST", `/api/guilds/${event.target.dataset.guild}/messages`, body)) content.value = input.value = "";
+  button.textContent = "Envoyer";
 });
 $("link-form").addEventListener("submit", async (event) => {
   event.preventDefault();

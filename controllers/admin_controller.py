@@ -12,7 +12,8 @@ import aiohttp
 import discord
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+from starlette.datastructures import UploadFile
 
 from controllers.shameless_controller import require_bot_ready, run_on_bot_loop
 from services.exchange_tests import TESTS as EXCHANGE_TESTS
@@ -29,6 +30,9 @@ SECURITY_HEADERS = {
     "Cache-Control": "no-store",
 }
 TIMEOUT_SECONDS = 15
+UPLOAD_TIMEOUT_SECONDS = 180  # le bot renvoie les fichiers à Discord
+MAX_FILES = 10  # par message, limite de Discord
+MB = 1024 * 1024
 INVITE_PERMISSIONS = discord.Permissions(
     view_channel=True, send_messages=True, embed_links=True, attach_files=True, add_reactions=True,
     read_message_history=True, manage_messages=True, mention_everyone=True, manage_roles=True,
@@ -130,7 +134,7 @@ class Status(BaseModel):
 
 class Message(BaseModel):
     channel_id: int
-    content: str = Field(min_length=1, max_length=2000)
+    content: str = Field(default="", max_length=2000)
 
 
 class Liaison(BaseModel):
@@ -172,9 +176,9 @@ class Target(BaseModel):
     name: str = Field(default="", max_length=40)
 
 
-async def on_bot(request: Request, coro):
+async def on_bot(request: Request, coro, timeout: float = TIMEOUT_SECONDS):
     try:
-        return await run_on_bot_loop(request.app.state.bot, coro, TIMEOUT_SECONDS)
+        return await run_on_bot_loop(request.app.state.bot, coro, timeout)
     except asyncio.TimeoutError:
         raise HTTPException(status_code=504, detail="Discord ne répond pas, réessaie.")
 
@@ -301,6 +305,32 @@ def can_write(guild: discord.Guild, channel) -> bool:
     return permissions.view_channel and permissions.send_messages
 
 
+def file_limit(guild: discord.Guild) -> int:
+    """Taille maximale d'un fichier. Discord est passé à 10 Mo sans boost de niveau 2 ; discord.py annonce encore 25."""
+    return guild.filesize_limit if guild.premium_tier >= 2 else 10 * MB
+
+
+async def read_message(request: Request, limit: int) -> tuple[Message, list[UploadFile]]:
+    """Le formulaire, lu ici et pas en paramètre de la route : FastAPI le recevrait en entier avant de vérifier la session."""
+    size = request.headers.get("content-length", "")
+    if not size.isdecimal():
+        raise HTTPException(status_code=411, detail="Taille de l'envoi inconnue.")
+    if int(size) > MAX_FILES * limit + MB:
+        raise HTTPException(status_code=413, detail=f"Fichiers trop lourds : {limit // MB} Mo maximum chacun.")
+    form = await request.form(max_files=MAX_FILES, max_fields=5)
+    try:
+        body = Message.model_validate({k: v for k, v in form.items() if isinstance(v, str)})
+    except ValidationError:
+        raise HTTPException(status_code=422, detail="Choisis un salon, et un message de 2000 caractères au plus.")
+    files = [f for f in form.getlist("files") if isinstance(f, UploadFile) and f.filename]
+    for file in files:
+        if not (file.content_type or "").startswith(("image/", "video/")):
+            raise HTTPException(status_code=400, detail=f"{file.filename} n'est ni une image, ni une vidéo.")
+        if file.size > limit:
+            raise HTTPException(status_code=413, detail=f"{file.filename} est trop lourd : {limit // MB} Mo maximum sur ce serveur.")
+    return body, files
+
+
 @api.get("/guilds/{guild_id}")
 async def get_guild(request: Request, guild_id: int):
     guild = find_guild(request, guild_id)
@@ -312,23 +342,28 @@ async def get_guild(request: Request, guild_id: int):
                 {"name": c.name, "members": [{"name": m.display_name, "avatar": m.display_avatar.with_size(64).url} for m in c.members]}
                 for c in guild.voice_channels if c.members
             ],
+            "file_limit": file_limit(guild),
         }
 
     return await on_bot(request, read())
 
 
 @api.post("/guilds/{guild_id}/messages", status_code=204)
-async def send_message(request: Request, guild_id: int, body: Message):
+async def send_message(request: Request, guild_id: int):
     guild = find_guild(request, guild_id)
+    body, files = await read_message(request, file_limit(guild))
     channel = next((c for c in guild.text_channels if c.id == body.channel_id), None)
     if channel is None or not can_write(guild, channel):
         raise HTTPException(status_code=400, detail="Le bot ne peut pas écrire dans ce salon.")
-    if not body.content.strip():
+    if not body.content.strip() and not files:
         raise HTTPException(status_code=400, detail="Le message est vide.")
+    if files and not channel.permissions_for(guild.me).attach_files:
+        raise HTTPException(status_code=400, detail="Le bot n'a pas la permission « Joindre des fichiers » dans ce salon.")
     # Les personnes sont notifiées, jamais @everyone ni un rôle : trop facile à déclencher par erreur
     mentions = discord.AllowedMentions(everyone=False, roles=False, users=True)
     try:
-        await on_bot(request, channel.send(body.content, allowed_mentions=mentions))
+        attached = [discord.File(f.file, f.filename) for f in files]
+        await on_bot(request, channel.send(body.content, files=attached, allowed_mentions=mentions), UPLOAD_TIMEOUT_SECONDS)
     except discord.HTTPException as error:
         raise HTTPException(status_code=502, detail=f"Discord a refusé le message : {error.text or error.status}")
     logger.info("message envoyé depuis le site dans #%s (%s)", channel.name, guild.name)
