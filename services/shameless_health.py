@@ -37,6 +37,7 @@ FEATURES = (
     Feature("announces", "Annonces et récaps", ("announce_channel_id",), POST),
     Feature("votes", "Votes GROSSE MERDE", ("vote_channel_id",), POST),
     Feature("pronostics", "Pronostics", ("pronostics_channel_id",), POST),
+    Feature("ranks", "Changements de cost", ("ranks_channel_id",), POST),
     Feature("clips", "Clips", ("clips_channel_id",), ("view_channel", "read_message_history", "send_messages")),
 )
 

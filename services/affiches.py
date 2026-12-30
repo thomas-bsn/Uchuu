@@ -199,17 +199,21 @@ def _png(im: Image.Image) -> Drawing:
 _BAYER = Image.frombytes("L", (4, 4), bytes(int(v / 16 * 13) for v in (0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5)))
 
 
-def _gif(frames: list[Image.Image], ms: int) -> Drawing:
-    """Palette commune et trame fixe : les zones immobiles ne scintillent pas et le fichier reste léger."""
+def _gif(frames: list[Image.Image], ms: int, tones: Image.Image | None = None) -> Drawing:
+    """Palette commune et trame fixe : les zones immobiles ne scintillent pas et le fichier reste léger.
+
+    `tones` : une image dont les couleurs doivent rester fidèles, même si elle occupe peu de place."""
     width, height = frames[0].size
     pattern = Image.new("L", (width, height))
     for y in range(0, height, 4):
         for x in range(0, width, 4):
             pattern.paste(_BAYER, (x, y))
     pattern = Image.merge("RGB", (pattern,) * 3)
-    sample = Image.new("RGB", (width, height * 3))
+    sample = Image.new("RGB", (width, height * 3 + (tones.height if tones else 0)))
     for i in range(3):
         sample.paste(frames[i * len(frames) // 3], (0, height * i))
+    if tones:
+        sample.paste(tones, (0, height * 3))
     palette = sample.quantize(255, Image.Quantize.MEDIANCUT)
 
     def index(frame: Image.Image) -> Image.Image:
@@ -540,6 +544,127 @@ def serie_gagnee(data: dict[str, Any]) -> Drawing:
         _stick(fall, _emoji("coupe", 124), 72, 388 - 5 * math.sin(2 * math.pi * t))
         frames.append(fall)
     return _gif(frames, 80)
+
+
+# Couleur de chaque tier de cost, du plus bas au plus haut
+TIERS = {"D": (176, 108, 74), "C": (140, 172, 188), "B": BLUE, "A": GREEN, "S": GOLD, "SS": RED}
+RANK_W, RANK_H, COIN_Y = 720, 540, 288
+
+
+def _dark(color, amount: float) -> tuple[int, ...]:
+    return tuple(int(v * amount) for v in color)
+
+
+@lru_cache(maxsize=64)
+def _coin(tier: str, size: int, turn: int = 0) -> Image.Image:
+    """La pièce du tier, avec une marge transparente pour son ombre."""
+    coin = Image.open(ASSETS / f"cost-{tier.lower()}.webp").convert("RGBA").resize((size, size), Image.LANCZOS)
+    if turn:
+        coin = coin.rotate(turn, Image.BICUBIC, expand=True)
+    return ImageOps.expand(coin, size // 6, (0, 0, 0, 0))
+
+
+def _cracked(coin: Image.Image) -> Image.Image:
+    """La même pièce, fendue par trois fissures."""
+    width, height = coin.size
+    cracks = Image.new("L", coin.size)
+    draw, rng = ImageDraw.Draw(cracks), random.Random(3)
+    for start in (-1.9, .2, 1.5):
+        x, y = width * .52, height * .42
+        for _ in range(7):
+            angle = start + rng.uniform(-.6, .6)
+            end = x + width * .085 * math.cos(angle), y + height * .085 * math.sin(angle)
+            draw.line((x, y, *end), fill=255, width=max(3, width // 55))
+            x, y = end
+    coin = coin.copy()
+    coin.paste((8, 8, 14), (0, 0), ImageChops.multiply(cracks, coin.getchannel("A")))
+    return coin
+
+
+def _diamond(draw: ImageDraw.ImageDraw, x: float, y: float, r: int, color) -> None:
+    draw.polygon([(x - r, y), (x, y - r), (x + r, y), (x, y + r)], fill=color)
+
+
+def _rays(color, turn: float) -> Image.Image:
+    """Des rayons derrière la pièce, à ajouter en lumière."""
+    mask = Image.new("L", (RANK_W // 2, RANK_H // 2))
+    draw, (cx, cy) = ImageDraw.Draw(mask), (RANK_W / 4, COIN_Y / 2)
+    for k in range(14):
+        angle, half = 2 * math.pi * k / 14 + turn, .09 + .05 * (k % 2)
+        draw.polygon([(cx, cy), *((cx + 900 * math.cos(a), cy + 900 * math.sin(a)) for a in (angle - half, angle + half))], fill=90)
+    fade = Image.new("L", (RANK_W, RANK_H))
+    fade.paste(Image.radial_gradient("L").resize((640, 640)).point(lambda v: max(0, 255 - int(v * 1.35))), (RANK_W // 2 - 320, COIN_Y - 320))
+    mask = ImageChops.multiply(mask.filter(ImageFilter.GaussianBlur(5)).resize(fade.size), fade)
+    return Image.composite(Image.new("RGB", fade.size, color), Image.new("RGB", fade.size), mask)
+
+
+def _embers(im: Image.Image, embers, t: float, color, up: bool) -> Image.Image:
+    """Des braises qui montent, ou des cendres qui tombent."""
+    light = Image.new("RGB", im.size)
+    draw = ImageDraw.Draw(light)
+    for x, y, speed, r, phase in embers:
+        cx = x * im.width + 12 * math.sin(2 * math.pi * (t + phase))
+        cy = ((y + (-speed if up else speed) * t) % 1) * (im.height + 20) - 10
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=_dark(color, .45 + .55 * abs(math.sin(math.pi * (t + phase)))))
+    return ImageChops.screen(ImageChops.screen(im, light.filter(ImageFilter.GaussianBlur(5))), light)
+
+
+def changement_de_cost(name: str, old_tier: str, new_tier: str, old_cost: float, new_cost: float, champion: str | None) -> Drawing:
+    """L'écran de promotion du client LoL. En descente, le champion est terni et la pièce fendue."""
+    up, color, size = new_cost > old_cost, TIERS[new_tier], (RANK_W, RANK_H)
+    frame_color = (200, 170, 110) if up else (110, 118, 140)
+    middle = RANK_W / 2
+
+    base = _cover(_champion(champion), *size, y=0)
+    if not up:
+        base = ImageEnhance.Brightness(ImageEnhance.Color(base).enhance(.25)).enhance(.95)
+    base = _tint(base, _dark(color, .8), .16)
+    base.paste((3, 6, 16), (0, 0), _ramp(*size, [(0, 0), (.36, 10), (.66, 205), (1, 250)]))
+    draw = ImageDraw.Draw(base)
+    draw.rectangle((10, 10, RANK_W - 11, RANK_H - 11), outline=frame_color, width=2)
+    draw.rectangle((16, 16, RANK_W - 17, RANK_H - 17), outline=_dark(frame_color, .45), width=1)
+    for x in (13, RANK_W - 14):
+        for y in (13, RANK_H - 14):
+            _diamond(draw, x, y, 9, frame_color)
+
+    words = Image.new("RGBA", size)
+    name = lisible(name)
+    _text(words, (middle, 448), name, _fit(name, 104, 620), anchor="ms")
+    title, font = f"{'Promotion' if up else 'Rétrogradation'} en {new_tier}", _font(50)
+    _text(words, (middle, 494), title, font, color, "ms")
+    draw = ImageDraw.Draw(words)
+    for side in (-1, 1):
+        x = middle + side * (font.getlength(title) / 2 + 24)
+        draw.line((x, 479, x + side * 86, 479), fill=frame_color, width=2)
+        _diamond(draw, x, 479, 5, frame_color)
+    _text(words, (middle, 520), f"Cost : de {points(old_cost)} à {points(new_cost)}", _small(18), (214, 220, 235), "ms", shadow=False)
+
+    rng = random.Random(2)
+    embers = [(rng.random(), rng.random(), rng.choice((1, 1, 2)), rng.uniform(1.5, 4), rng.random()) for _ in range(34)]
+    frames = []
+    for i in range(22):
+        t = i / 22
+        wave = math.sin(2 * math.pi * t)
+        if up:
+            im = ImageChops.screen(base, _rays(_dark(color, .9), 2 * math.pi / 7 * t))
+            _halo(im, middle, COIN_Y, 190, color, .5 + .12 * wave)
+        else:
+            im = base.copy()
+            _halo(im, middle, COIN_Y, 170, color, .25)
+        im = _embers(im, embers, t, color if up else (150, 160, 185), up)
+        coin = _coin(new_tier, 190 + int(6 * wave)) if up else _cracked(_coin(new_tier, 190, int(3 * wave)))
+        _stick(im, coin, middle, COIN_Y + (0 if up else 3 * wave))
+        im.paste(words, (0, 0), words)
+        frames.append(im)
+    tones = Image.new("RGB", size, _dark(color, .3))
+    for x, tier in ((RANK_W * .28, old_tier), (RANK_W * .72, new_tier)):
+        _stick(tones, _coin(tier, 200), x, RANK_H / 2)
+    return _gif(frames, 85, tones)
+
+
+def points(cost: float) -> str:
+    """Un cost à une décimale, à la française : « 3,6 »."""
+    return f"{cost:.1f}".replace(".", ",")
 
 
 # =========================

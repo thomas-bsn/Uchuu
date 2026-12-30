@@ -48,6 +48,9 @@ class ShamelessSettings:
     pronostics_enabled: bool = True
     clips_enabled: bool = True
     roles_enabled: bool = True
+    ranks_enabled: bool = True
+    # Salon des changements de tier de cost. Vide -> rien n'est annoncé.
+    ranks_channel_id: int | None = None
     # #16 : salon des bulletins de pronostics. Vide -> la fonctionnalité est désactivée.
     pronostics_channel_id: int | None = None
     # Intervalle de re-vérification des résultats de pronostics (DOFD après clôture

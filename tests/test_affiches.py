@@ -5,7 +5,7 @@ import pytest
 from PIL import Image
 
 from services import affiches
-from services.affiches import annonce, bandeau, cadeau_aid, cadeau_santa, grosse_merde, recap, serie_est_gagnee, serie_gagnee
+from services.affiches import annonce, bandeau, cadeau_aid, cadeau_santa, changement_de_cost, grosse_merde, recap, serie_est_gagnee, serie_gagnee
 from services.exchanges import AID, SANTA, gift_message
 
 
@@ -16,6 +16,8 @@ from services.exchanges import AID, SANTA, gift_message
     (recap, ({"winner": "A", "team_a": {"players": [{"name": None, "kills": "x"}]}, "team_b": {"players": [{}]}},), True),
     (annonce, ({"team_a": {"players": [{"name": "Noé"}], "picks": "x"}, "team_b": {"players": [{}], "picks": [None] * 5}},), True),
     (serie_gagnee, ({"winner": "B", "series_score": {"A": 0, "B": 2}, "team_a": {"players": [{}]}, "team_b": {"players": [{}]}},), True),
+    (changement_de_cost, ("꧁ঔৣ Jean-Christophe du 93 le magnifique ঔৣ꧂", "S", "SS", 5.4, 5.5, None), True),
+    (changement_de_cost, ("Noé", "C", "D", 1.5, 1.4, "../x"), True),
     (bandeau, ("vote", "Qui ?", "Game 1"), False),
 ])
 def test_every_poster_survives_odd_data_and_fits_discord(draw, args, animated):

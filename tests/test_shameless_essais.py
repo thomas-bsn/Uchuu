@@ -1,4 +1,4 @@
-"""Les neuf tests de la page Shameless de /admin : effets visibles dans Discord, et surtout rien
+"""Les dix tests de la page Shameless de /admin : effets visibles dans Discord, et surtout rien
 qui atteigne l'API Shameless ni les votes et pronostics réels."""
 import asyncio
 import sqlite3
@@ -157,6 +157,15 @@ async def test_an_announce_test_posts_the_series_then_the_recap(admin, zoo):  # 
     series, recap, won = zoo.get_channel(20).sent
     assert "Équipe A" in said(series) and "Victoire" in said(recap) and "GG Équipe A" in said(won)
     assert all("TEST" in m["content"] and m["file"] and "view" not in m for m in (series, recap, won))
+
+
+async def test_a_cost_test_posts_a_promotion_then_a_demotion(admin, bot, zoo):  # noqa: F811
+    bot.settings.shameless.ranks_enabled = False  # un test marche même si la fonction est coupée
+    assert (await run(admin, "cost", channel_id="20")).status_code == 200
+
+    up, down = zoo.get_channel(20).sent
+    assert "TEST" in up["content"] and "monte en **A**" in up["content"] and up["file"]
+    assert "TEST" in down["content"] and "descend en **B**" in down["content"] and down["file"]
 
 
 async def test_a_captain_test_sends_a_dm_or_only_tells_what_would_happen(admin, bot, zoo, monkeypatch):  # noqa: F811

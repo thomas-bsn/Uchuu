@@ -45,7 +45,7 @@ async def test_a_healthy_bot(client, guild, shameless_online):
     assert health["guild"] == {"id": str(guild.id), "name": "Zoo"}
     assert health["webhook_signature_ok"] is True
     assert health["api"] == {"ok": True, "error": None}
-    assert [f["key"] for f in health["features"]] == ["links", "announces", "votes", "pronostics", "clips", "roles"]
+    assert [f["key"] for f in health["features"]] == ["links", "announces", "votes", "pronostics", "ranks", "clips", "roles"]
     channel = {"id": str(ANNOUNCE), "name": "annonces"}
     announces = feature(health, "announces")
     assert (announces["enabled"], announces["channel"], announces["ok"], announces["problem"]) == (True, channel, True, None)

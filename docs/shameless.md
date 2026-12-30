@@ -36,7 +36,7 @@ Une fonction coupée ou sans salon ne fait rien et n'échoue pas : l'event est a
 ```
 
 - `api` vient d'un appel à `GET {api}/bot/sante` (5 s max). Un `404` veut dire que Shameless est trop ancien.
-- `features` : `links`, `announces`, `votes`, `pronostics`, `clips`, `roles` (sans salon). Une fonction coupée est `ok`.
+- `features` : `links`, `announces`, `votes`, `pronostics`, `ranks`, `clips`, `roles` (sans salon). Une fonction coupée est `ok`.
 
 ## Couper une fonction depuis Shameless
 
@@ -65,6 +65,7 @@ Carte **Tests** de la page **Shameless** : choisir un serveur, puis pour chaque 
 | `SHAMELESS_CLAIM_LEASE_SECONDS` | Durée de réservation d'un event en cours de traitement (défaut 120). Passé ce délai (crash, timeout), un retry le reprend. Doit rester supérieur au timeout handler. |
 | `SHAMELESS_DB_PATH` | Fichier SQLite local (dédup webhooks, présences). En Docker : `/data/shameless.sqlite3`. |
 | `SHAMELESS_ANNOUNCE_CHANNEL_ID` | Salon texte des annonces et récaps, et du lien spectateur sans salon à lui. |
+| `SHAMELESS_RANKS_CHANNEL_ID` | Salon texte des changements de tier de cost. Vide : rien n'est annoncé. |
 | `SHAMELESS_VOTE_CHANNEL_ID` | Salon texte des bulletins de vote (#15). |
 | `SHAMELESS_VOTE_DURATION_SECONDS` | Durée du vote après la fin de la Game (défaut 600 = 10 min), seulement si Shameless ne donne pas `votesFermentLe`. |
 | `SHAMELESS_PRONOSTICS_CHANNEL_ID` | Salon texte des bulletins de pronostics (#16). Vide : la fonctionnalité est désactivée (aucun bulletin publié, aucun appel à l'API). |
@@ -115,7 +116,7 @@ Enveloppe JSON (version 1) :
 {
   "version": 1,
   "event_id": "stable-unique-id",
-  "type": "teams_formed | captain_link | spectator_link | game_started | game_completed",
+  "type": "teams_formed | captain_link | spectator_link | game_started | game_completed | cost_tier_changed",
   "occurred_at": "2026-10-17T20:00:00Z",
   "data": { "...": "snapshot propre au type" }
 }
@@ -170,6 +171,18 @@ Cog `cogs.shameless_links`. Un lien de draft est un secret : il n'apparaît dans
 - **`spectator_link`** (`series_id`, `url`) : `url` est postée une seule fois par Série. `url` null : rien n'est posté.
 - Discord ou l'API injoignable : `500`, Shameless retente. Un MP déjà parti n'est pas renvoyé, seul le compte rendu est rejoué. Un refus définitif de l'API (`404` d'un Shameless sans `dm-envoye`, `409`) est acquitté.
 - L'envoi est noté juste après `send` : un crash à cet instant exact peut le doubler, jamais faire annoncer un MP qui n'est pas parti.
+
+## Changements de cost (`cost_tier_changed`)
+
+Cog `cogs.shameless_ranks`. Shameless envoie l'event quand une Game fait passer un Joueur dans un autre tier de cost (D à SS), placement compris. Réglages `ranks_enabled` et `ranks_channel_id` (absent : rien n'est posté).
+
+```json
+{ "player_id": "22", "player_name": "Wakes", "champion": "JarvanIV",
+  "old_tier": "B", "new_tier": "A", "old_cost": 3.4, "new_cost": 3.6 }
+```
+
+- Une phrase et l'affiche « promotion » (ou « rétrogradation ») sur le champion du Joueur, une seule fois par `event_id`. Personne n'est mentionné.
+- `champion` null ou inconnu : le fond est uni. Snapshot incomplet : journalisé et acquitté, un retry n'y changerait rien.
 
 ## Annonces, récaps et présences par Game (`game_started` / `game_completed`)
 

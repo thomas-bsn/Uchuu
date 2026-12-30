@@ -1,4 +1,4 @@
-"""Les neuf tests de la page Shameless de /admin (#212).
+"""Les dix tests de la page Shameless de /admin (#212).
 
 Mêmes rendus que les vrais messages, avec de faux joueurs. Rien ici ne touche l'API Shameless (sauf
 la santé) ni les bases des votes et pronostics : les choix d'un test restent en mémoire. Les
@@ -20,6 +20,7 @@ from services.shameless_links import DM_CLOSED, NOT_LINKED, OTHER, captain_messa
 from services.shameless_pronostics import PronosticsView, composition_of, confirmation, pronostics_message
 from services.shameless_pronostics import results_message as pronostics_results
 from services.shameless_pronostics_store import TITLES
+from services.shameless_ranks import CostChange, cost_change_message
 from services.shameless_recap import announcement_message, recap_message, series_won_message
 from services.shameless_voice import pick_voice_candidates
 from services.shameless_vote_view import BulletinDeVote, bulletin_message, players_of_context, results_message, vote_confirmation
@@ -196,6 +197,19 @@ async def _run_annonce(bot, settings, form: EssaiForm) -> str:
     return f"Annonce, récap et Série gagnée postés dans #{channel.name}."
 
 
+COST_CHANGES = (
+    CostChange(player_name=NAMES[0][2], champion="Ahri", old_tier="B", new_tier="A", old_cost=3.4, new_cost=3.6),
+    CostChange(player_name=NAMES[1][0], champion="Darius", old_tier="A", new_tier="B", old_cost=3.7, new_cost=3.4),
+)
+
+
+async def _run_cost(bot, settings, form: EssaiForm) -> str:
+    channel = _channel(_guild(bot, form), form, "ranks")
+    for change in COST_CHANGES:
+        await channel.send(**marked(await cost_change_message(change)))
+    return f"Promotion et rétrogradation postées dans #{channel.name}."
+
+
 CAPTAIN_FAILURES = {
     NOT_LINKED: "Compte non lié : aucun MP ne part, et Shameless dit à l'organisateur d'envoyer le lien lui-même.",
     DM_CLOSED: "MP fermés : Discord refuse le message, et Shameless dit à l'organisateur d'envoyer le lien lui-même.",
@@ -281,6 +295,7 @@ TESTS = {
     "vote": _run_vote,
     "pronostics": _run_pronostics,
     "annonce": _run_annonce,
+    "cost": _run_cost,
     "capitaine": _run_capitaine,
     "spectateur": _run_spectateur,
     "vocal": _run_vocal,

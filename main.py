@@ -30,6 +30,7 @@ EXTENSIONS = [
     "cogs.shameless_votes",
     "cogs.shameless_clips",
     "cogs.shameless_roles",
+    "cogs.shameless_ranks",
     "cogs.exchanges",
 ]
 

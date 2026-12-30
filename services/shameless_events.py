@@ -28,6 +28,7 @@ EVENT_CAPTAIN_LINK = "captain_link"
 EVENT_SPECTATOR_LINK = "spectator_link"
 EVENT_GAME_STARTED = "game_started"
 EVENT_GAME_COMPLETED = "game_completed"
+EVENT_COST_TIER_CHANGED = "cost_tier_changed"
 
 
 class ShamelessEvent(BaseModel):

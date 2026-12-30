@@ -20,6 +20,7 @@ ZOO, CLUB = 2**60 + 1, 2**60 + 2
 EVERYTHING = {
     "guild_id": str(ZOO), "announce_channel_id": "20",
     "vote_channel_id": "21", "pronostics_channel_id": None, "clips_channel_id": None, "spectator_channel_id": None,
+    "ranks_channel_id": "20", "ranks_enabled": True,
     "links_enabled": True, "announces_enabled": False,
     "votes_enabled": True, "pronostics_enabled": True, "clips_enabled": True,
     "roles_enabled": True,

@@ -147,12 +147,14 @@ class ShamelessForm(BaseModel):
     pronostics_channel_id: int | None
     clips_channel_id: int | None
     spectator_channel_id: int | None
+    ranks_channel_id: int | None
     links_enabled: bool
     announces_enabled: bool
     votes_enabled: bool
     pronostics_enabled: bool
     clips_enabled: bool
     roles_enabled: bool
+    ranks_enabled: bool
 
 
 TEXT_NAMES = {
@@ -161,6 +163,7 @@ TEXT_NAMES = {
     "pronostics_channel_id": "Salon des pronostics",
     "clips_channel_id": "Salon des clips",
     "spectator_channel_id": "Salon du lien spectateur",
+    "ranks_channel_id": "Salon des changements de cost",
 }
 
 
